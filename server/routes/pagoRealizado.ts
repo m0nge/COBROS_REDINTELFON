@@ -6,7 +6,6 @@ import {
   respondAuthError,
   supabaseRestRequest,
 } from '../supabaseAuth.js';
-import { verifySanClientMonthPaid } from '../paymentReconciliation.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
 import { sendSanTelemanagement } from '../sanTelemanagement.js';
 import {
@@ -101,6 +100,7 @@ export default async function handler(req: any, res: any) {
     const clientCode = text(body.codigo_cliente, 80).toUpperCase();
     const month = text(body.mes, 7);
     const paymentDate = text(body.fecha_pago, 10);
+    const paymentAmount = Number(body.monto_pagado);
     const paidBy = text(body.persona_pago, 120);
     const scheduledDate = text(body.fecha_agenda, 10);
     const channel = text(body.tipo_gestion, 40);
@@ -150,6 +150,14 @@ export default async function handler(req: any, res: any) {
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate) || paymentDate > getTodayKey()) {
       return res.status(400).json({ success: false, error: 'INVALID_PAYMENT_DATE' });
+    }
+    if (
+      !Number.isFinite(paymentAmount)
+      || paymentAmount <= 0
+      || paymentAmount > 999999999999.99
+      || Math.abs(Math.round(paymentAmount * 100) - paymentAmount * 100) >= 0.0000001
+    ) {
+      return res.status(400).json({ success: false, error: 'INVALID_PAYMENT_AMOUNT' });
     }
     if (paidBy.length < 2) {
       return res.status(400).json({ success: false, error: 'PAYER_REQUIRED' });
@@ -274,15 +282,6 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ success: false, error: 'RECEIPT_NOT_UPLOADED' });
     }
 
-    const sanVerification = await verifySanClientMonthPaid(country, clientCode, month);
-    if (!sanVerification.verified) {
-      return res.status(409).json({
-        success: false,
-        error: 'SAN_MONTH_NOT_PAID',
-        message: 'SAN ya no confirma $0.00 pendiente en las facturas emitidas este mes. Actualiza el cliente y vuelve a verificar.',
-      });
-    }
-
     const clientParams = new URLSearchParams({
       select: 'id,codigo,nombre,correo,phone1,phone2,celular',
       codigo: `eq.${clientCode}`,
@@ -326,12 +325,12 @@ export default async function handler(req: any, res: any) {
       paymentOutcome: 'payment_received',
       paymentDate,
       paymentMadeBy: paidBy,
+      paymentAmount,
       paymentEvidencePath: receiptPath,
       paymentEvidenceName: receiptName,
       paymentEvidenceMime: receiptMime,
       paymentEvidenceSize: receiptSize,
-      paymentSanVerifiedAt: new Date().toISOString(),
-      paymentSanMonthAmount: sanVerification.amount,
+      paymentSanMonthAmount: paymentAmount,
       scheduledForDate: scheduledDate,
       periodMonth: month,
       contactChannel: channel,
@@ -351,7 +350,7 @@ export default async function handler(req: any, res: any) {
           p_pais: country,
           p_codigo_cliente: clientCode,
           p_mes_periodo: month,
-          p_monto_recuperado: sanVerification.amount,
+          p_monto_recuperado: paymentAmount,
         }),
       }, context);
       recordId = typeof rpcResult === 'string'
@@ -375,7 +374,7 @@ export default async function handler(req: any, res: any) {
       agreement: 'Pago realizado',
       contactSuccess: 'Sí',
       channel,
-      recoveredAmount: sanVerification.amount,
+      recoveredAmount: paymentAmount,
       contactPhone: text(scheduledValues.contactPhone)
         || String(clientRows[0].celular || clientRows[0].phone1 || clientRows[0].phone2 || ''),
       contactEmail: text(scheduledValues.contactEmail) || String(clientRows[0].correo || ''),
@@ -390,7 +389,7 @@ export default async function handler(req: any, res: any) {
       pais: country,
       codigo_cliente: clientCode,
       mes: month,
-      monto_recuperado: sanVerification.amount,
+      monto_recuperado: paymentAmount,
       pbxCallOmitted,
       sanSync,
     });

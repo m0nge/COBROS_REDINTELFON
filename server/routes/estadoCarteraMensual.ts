@@ -110,8 +110,11 @@ async function loadManagedSummaries(
 ): Promise<{
   summaries: Array<Record<string, unknown>>;
   clientRows: Array<{ id: string; codigo: string; nombre?: string }>;
+  previousMonthPaidCodes: string[];
 }> {
-  if (!month || assignedCodes.size === 0) return { summaries: [], clientRows: [] };
+  if (!month || assignedCodes.size === 0) {
+    return { summaries: [], clientRows: [], previousMonthPaidCodes: [] };
+  }
   const codes = [...assignedCodes];
   const clientRows: Array<{ id: string; codigo: string; nombre?: string }> = [];
   for (let index = 0; index < codes.length; index += 100) {
@@ -129,13 +132,22 @@ async function loadManagedSummaries(
   const codeById = new Map(clientRows.map((row) => [String(row.id), String(row.codigo).trim().toUpperCase()]));
   const nameById = new Map(clientRows.map((row) => [String(row.id), String(row.nombre || '').trim()]));
   const clientIds = [...codeById.keys()];
-  if (clientIds.length === 0) return { summaries: [], clientRows };
+  if (clientIds.length === 0) {
+    return { summaries: [], clientRows, previousMonthPaidCodes: [] };
+  }
   const summaries: Array<Record<string, unknown>> = [];
+  const previousMonthPaidCodes = new Set<string>();
   const nextMonth = (() => {
     const [year, monthNumber] = month.split('-').map(Number);
     const nextYear = monthNumber === 12 ? year + 1 : year;
     const nextNumber = monthNumber === 12 ? 1 : monthNumber + 1;
     return `${nextYear}-${String(nextNumber).padStart(2, '0')}-01`;
+  })();
+  const previousMonth = (() => {
+    const [year, monthNumber] = month.split('-').map(Number);
+    const previousYear = monthNumber === 1 ? year - 1 : year;
+    const previousNumber = monthNumber === 1 ? 12 : monthNumber - 1;
+    return `${previousYear}-${String(previousNumber).padStart(2, '0')}`;
   })();
   const monthStartUtc = new Date(`${month}-01T00:00:00-06:00`).toISOString();
   const nextMonthStartUtc = new Date(`${nextMonth}T00:00:00-06:00`).toISOString();
@@ -154,7 +166,7 @@ async function loadManagedSummaries(
       });
       params.set(
         'or',
-        `(valores_dinamicos->>periodMonth.eq.${month},and(valores_dinamicos->>scheduledForDate.gte.${month}-01,valores_dinamicos->>scheduledForDate.lt.${nextMonth}),and(created_at.gte.${monthStartUtc},created_at.lt.${nextMonthStartUtc}))`,
+        `(valores_dinamicos->>periodMonth.eq.${month},and(valores_dinamicos->>scheduledForDate.gte.${month}-01,valores_dinamicos->>scheduledForDate.lt.${nextMonth}),and(created_at.gte.${monthStartUtc},created_at.lt.${nextMonthStartUtc}),and(valores_dinamicos->>estado.eq.Reprogramado,valores_dinamicos->>rescheduleDate.gte.${month}-01,valores_dinamicos->>rescheduleDate.lt.${nextMonth}),and(valores_dinamicos->>paymentOutcome.eq.payment_received,valores_dinamicos->>periodMonth.eq.${previousMonth}))`,
       );
 
       const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
@@ -179,7 +191,12 @@ async function loadManagedSummaries(
         const recordMonth = scheduledForDate.slice(0, 7)
           || String(values.periodMonth || '').slice(0, 7)
           || elSalvadorDateKey(row.created_at).slice(0, 7);
-        if (recordMonth !== month) continue;
+        const rescheduleDate = String(values.rescheduleDate || values.scheduledDate || '').slice(0, 10);
+        const rescheduledForSelectedMonth = status === 'Reprogramado'
+          && rescheduleDate.slice(0, 7) === month;
+        const paidInPreviousMonth = isPayment
+          && String(values.periodMonth || '').slice(0, 7) === previousMonth;
+        if (recordMonth !== month && !rescheduledForSelectedMonth && !paidInPreviousMonth) continue;
         const createdAt = String(row.created_at || '');
         const createdDate = new Date(createdAt);
         const optionalNumber = (value: unknown): number | undefined => {
@@ -231,7 +248,34 @@ async function loadManagedSummaries(
     }
   }
 
-  return { summaries, clientRows };
+  for (let index = 0; index < clientIds.length; index += 100) {
+    const ids = clientIds.slice(index, index + 100);
+    for (let offset = 0; ; offset += 1000) {
+      const params = new URLSearchParams({
+        select: 'cliente_id,acuerdo,validacion_exitosa,valores_dinamicos',
+        cliente_id: `in.(${ids.join(',')})`,
+        'valores_dinamicos->>periodMonth': `eq.${previousMonth}`,
+        validacion_exitosa: 'eq.true',
+        order: 'created_at.desc',
+        limit: '1000',
+        offset: String(offset),
+      });
+      const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
+      if (!Array.isArray(body)) throw new Error('PREVIOUS_MONTH_PAYMENT_LOOKUP_FAILED');
+      for (const row of body) {
+        const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
+          ? row.valores_dinamicos as Record<string, unknown>
+          : {};
+        const isPayment = String(row.acuerdo || '').toLowerCase().includes('pago realizado')
+          || values.paymentOutcome === 'payment_received';
+        const clientCode = codeById.get(String(row.cliente_id || ''));
+        if (isPayment && clientCode) previousMonthPaidCodes.add(clientCode);
+      }
+      if (body.length < 1000) break;
+    }
+  }
+
+  return { summaries, clientRows, previousMonthPaidCodes: [...previousMonthPaidCodes] };
 }
 
 async function loadGeneralPortfolioManagementBlocks(
@@ -366,6 +410,7 @@ export default async function handler(req: any, res: any) {
     const states: Array<Record<string, unknown>> = [];
     let managed: Array<Record<string, unknown>> = [];
     let managedClientRows: Array<{ id: string; codigo: string; nombre?: string }> = [];
+    let previousMonthPaidCodes: string[] = [];
     let generalPortfolioManagementBlocks: Array<{ clientCode: string; reason: string }> = [];
     let generalPortfolioManagementBlocksVerified = false;
     let assignedCodesForStates: Set<string> | undefined;
@@ -452,6 +497,7 @@ export default async function handler(req: any, res: any) {
         );
         managed = managedResult.summaries;
         managedClientRows = managedResult.clientRows;
+        previousMonthPaidCodes = managedResult.previousMonthPaidCodes;
       } catch (error) {
         syncWarnings.push(
           `MANAGED:${error instanceof ApiAuthError ? error.code : 'SYNC_FAILED'}`,
@@ -627,6 +673,7 @@ export default async function handler(req: any, res: any) {
       success: true,
       states: visibleStates,
       managed,
+      previousMonthPaidCodes,
       generalPortfolioManagementBlocks,
       generalPortfolioManagementBlocksVerified,
       assignedClientCodes: assignedCodesForStates

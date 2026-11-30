@@ -180,6 +180,61 @@ test('rejects a promise in the next month without calling the update RPC', async
   }
 });
 
+test('allows an existing management to be rescheduled into the following month', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const { fakeFetch, requests } = makeRequestFetch();
+  const currentMonth = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(new Date());
+  const currentMonthKey = `${currentMonth.find((part) => part.type === 'year')?.value}-${currentMonth.find((part) => part.type === 'month')?.value}`;
+  const [year, month] = currentMonthKey.split('-').map(Number);
+  const nextDate = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
+  globalThis.fetch = fakeFetch;
+  process.env.SUPABASE_URL = 'https://supabase.example.invalid';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'unit-test-only';
+  const response = responseRecorder();
+
+  try {
+    await updateManagementHandler({
+      method: 'POST',
+      headers: { authorization: 'Bearer unit-test-access-token' },
+      body: {
+        id: RECORD_ID,
+        pais: 'SV',
+        codigo_cliente: 'CL001',
+        tipo_gestion: 'WhatsApp',
+        contacto_exitoso: 'No',
+        acuerdo: 'Sin Acuerdo',
+        fecha_limite_pago: null,
+        monto_comprometido: 0,
+        observaciones: 'Reprogramar al siguiente mes.',
+        duracion_llamada_segundos: null,
+        valores_dinamicos: {
+          scheduledForDate: `${currentMonthKey}-15`,
+          periodMonth: currentMonthKey,
+          rescheduleDate: nextDate,
+        },
+        validacion_exitosa: true,
+      },
+    }, response);
+
+    assert.equal(response.statusCode, 200, JSON.stringify(response.body));
+    const rpc = requests.find((request) => request.path === 'rpc/update_management_record');
+    assert.equal(rpc?.body?.p_valores_dinamicos.rescheduleDate, nextDate);
+    assert.equal(rpc?.body?.p_valores_dinamicos.estado, 'Reprogramado');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+  }
+});
+
 test('rejects editing a management owned by another agent', async () => {
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;

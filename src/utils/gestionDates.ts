@@ -34,18 +34,16 @@ export function getElSalvadorDateKey(date: Date = new Date()): string {
   return toDateKey(year, month, day);
 }
 
-export function isFutureRescheduleDateWithinMonth(
+export function isValidFutureRescheduleDate(
   rescheduleDate: string,
   todayKey: string,
-  monthEndKey: string,
 ): boolean {
   const match = rescheduleDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match || rescheduleDate < todayKey || rescheduleDate > monthEndKey) return false;
+  if (!match || rescheduleDate < todayKey) return false;
 
   const [, yearValue, monthValue, dayValue] = match;
   const date = new Date(Date.UTC(Number(yearValue), Number(monthValue) - 1, Number(dayValue)));
-  return date.toISOString().slice(0, 10) === rescheduleDate
-    && rescheduleDate.slice(0, 7) === todayKey.slice(0, 7);
+  return date.toISOString().slice(0, 10) === rescheduleDate;
 }
 
 export function getRecordDateKey(record: Pick<GestionAuditRecord, 'timestamp' | 'date'>): string | null {

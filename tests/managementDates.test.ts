@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isNewDateWithinCurrentManagementMonth } from '../server/managementDates.ts';
+import {
+  isNewDateWithinCurrentManagementMonth,
+  isValidFutureRescheduleDate,
+} from '../server/managementDates.ts';
 
-test('new promise and reschedule dates stay in the current management month', () => {
+test('new promise dates stay in the current management month', () => {
   assert.equal(
     isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-11-25', '2026-11-23'),
     true,
@@ -21,7 +24,7 @@ test('new promise and reschedule dates stay in the current management month', ()
   );
 });
 
-test('editing can preserve an existing historical date without extending the agenda', () => {
+test('editing can preserve an existing historical promise date', () => {
   assert.equal(
     isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-11-20', '2026-12-01', '2026-11-20'),
     true,
@@ -30,4 +33,11 @@ test('editing can preserve an existing historical date without extending the age
     isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-12-10', '2026-12-01', '2026-11-20'),
     false,
   );
+});
+
+test('reschedule dates may cross months but cannot be past or impossible', () => {
+  assert.equal(isValidFutureRescheduleDate('2026-12-01', '2026-11-30'), true);
+  assert.equal(isValidFutureRescheduleDate('2026-12-01', '2026-12-01'), true);
+  assert.equal(isValidFutureRescheduleDate('2026-11-29', '2026-11-30'), false);
+  assert.equal(isValidFutureRescheduleDate('2026-11-31', '2026-11-30'), false);
 });

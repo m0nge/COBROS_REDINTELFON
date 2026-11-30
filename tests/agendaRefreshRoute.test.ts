@@ -254,6 +254,17 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
       estado: 'Contactado',
     },
   };
+  const otherAgentPayment = {
+    ...management,
+    id: 'payment-from-other-agent',
+    agente_id: 'agent-2',
+    acuerdo: 'Pago realizado',
+    created_at: now.toISOString(),
+    valores_dinamicos: {
+      periodMonth: priorMonth,
+      paymentOutcome: 'payment_received',
+    },
+  };
   const client = {
     id: 'client-1',
     codigo: code,
@@ -327,6 +338,7 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
       return json([]);
     }
     if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      if (url.searchParams.has('valores_dinamicos->>periodMonth')) return json([otherAgentPayment]);
       const agentFilter = url.searchParams.get('agente_id');
       const rows = [management, otherAgentPromise];
       return json(agentFilter
@@ -354,6 +366,7 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
     assert.deepEqual(response.payload?.agendaEligibleCodes, [code]);
     assert.deepEqual(response.payload?.assignedClientCodes, [code]);
     assert.equal(response.payload?.generalPortfolioManagementBlocksVerified, true);
+    assert.deepEqual(response.payload?.previousMonthPaidCodes, [code]);
     assert.deepEqual(response.payload?.generalPortfolioManagementBlocks, [{
       clientCode: code,
       reason: 'promise_pending',
@@ -382,6 +395,149 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
     );
     assert.equal(managedQuery?.searchParams.get('agente_id'), 'eq.agent-1');
     assert.equal(managedQuery?.searchParams.get('cliente_id'), 'in.(client-1)');
+    const previousPaymentQuery = requests.find((url) =>
+      url.pathname.endsWith('/rest/v1/bitacora_gestiones')
+      && !url.searchParams.has('agente_id'),
+    );
+    assert.equal(previousPaymentQuery?.searchParams.get('cliente_id'), 'in.(client-1)');
+    assert.equal(previousPaymentQuery?.searchParams.get('valores_dinamicos->>periodMonth'), `eq.${priorMonth}`);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+  }
+});
+
+test('selected-month summaries include prior-month reschedules and payments', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const now = new Date();
+  const priorMonth = monthKey(now);
+  const [year, month] = priorMonth.split('-').map(Number);
+  const selectedMonth = `${new Date(Date.UTC(year, month, 1)).getUTCFullYear()}-${String(new Date(Date.UTC(year, month, 1)).getUTCMonth() + 1).padStart(2, '0')}`;
+  const nowIso = now.toISOString();
+  const code = 'CL000002';
+  const client = {
+    id: 'client-2',
+    codigo: code,
+    nombre: 'Cliente reprogramado',
+    pais: 'SV',
+    dias_mora: 0,
+    updated_at: nowIso,
+  };
+  const priorDate = `${priorMonth}-15`;
+  const managementRows = [
+    {
+      id: 'reschedule-from-prior-month',
+      cliente_id: client.id,
+      agente_id: 'agent-1',
+      tipo_gestion: 'WhatsApp',
+      contacto_exitoso: 'No',
+      acuerdo: 'Sin Acuerdo',
+      validacion_exitosa: true,
+      created_at: nowIso,
+      valores_dinamicos: {
+        periodMonth: priorMonth,
+        scheduledForDate: priorDate,
+        rescheduleDate: `${selectedMonth}-01`,
+        estado: 'Reprogramado',
+      },
+    },
+    {
+      id: 'payment-from-prior-month',
+      cliente_id: client.id,
+      agente_id: 'agent-1',
+      tipo_gestion: 'WhatsApp',
+      contacto_exitoso: 'Sí',
+      acuerdo: 'Pago realizado',
+      validacion_exitosa: true,
+      created_at: nowIso,
+      valores_dinamicos: {
+        periodMonth: priorMonth,
+        scheduledForDate: priorDate,
+        paymentOutcome: 'payment_received',
+        paymentDate: priorDate,
+        paymentAmount: 25,
+        paymentEvidencePath: 'SV/CL000002/agent-1/proof.pdf',
+        estado: 'Resuelto',
+      },
+    },
+  ];
+  const requests: URL[] = [];
+  const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  process.env.SUPABASE_URL = 'https://supabase.example.invalid';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'unit-test-only';
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = String(init?.method || 'GET').toUpperCase();
+    requests.push(url);
+
+    if (url.pathname.endsWith('/auth/v1/user')) return json({ id: 'auth-admin' });
+    if (url.pathname.endsWith('/rest/v1/agentes')) {
+      return url.searchParams.has('auth_id')
+        ? json([{ id: 'admin-1', auth_id: 'auth-admin', nombre: 'Admin', email: 'admin@example.invalid', pais: 'SV', rol: 'admin', estado: 'activo' }])
+        : json([{ id: 'agent-1', nombre: 'Agent Example', pais: 'SV', rol: 'agente', estado: 'activo' }]);
+    }
+    if (url.pathname.endsWith('/rest/v1/asignaciones_cartera_fija')) {
+      return json([{ codigo_cliente: code }]);
+    }
+    if (url.pathname.endsWith('/rest/v1/clientes')) {
+      const select = url.searchParams.get('select') || '';
+      return json(select.startsWith('id,codigo,nombre')
+        ? [client]
+        : [{ codigo: code, dias_mora: 0, updated_at: nowIso }]);
+    }
+    if (url.pathname.endsWith('/rest/v1/estado_cartera_mensual')) {
+      const select = url.searchParams.get('select') || '';
+      if (select.includes('facturas_mes_verificado_en')) {
+        return json([{
+          codigo_cliente: code,
+          updated_at: nowIso,
+          facturas_mes_verificado_en: nowIso,
+        }]);
+      }
+      return json([]);
+    }
+    if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      if (url.searchParams.has('agente_id')) return json(managementRows);
+      return json([managementRows[1]]);
+    }
+    throw new Error(`Unexpected request ${method} ${url.pathname}`);
+  }) as typeof fetch;
+
+  try {
+    const response = responseRecorder();
+    await handler({
+      method: 'GET',
+      headers: { authorization: 'Bearer unit-test-admin-session' },
+      query: {
+        action: 'estado-mensual',
+        pais: 'SV',
+        mes: selectedMonth,
+        agente_id: 'agent-1',
+        refreshAgenda: '0',
+      },
+    }, response);
+
+    assert.equal(response.statusCode, 200, JSON.stringify(response.payload));
+    assert.deepEqual(
+      response.payload?.managed?.map((record: any) => record.id).sort(),
+      ['payment-from-prior-month', 'reschedule-from-prior-month'],
+    );
+    const managedQuery = requests.find((url) =>
+      url.pathname.endsWith('/rest/v1/bitacora_gestiones')
+      && url.searchParams.has('agente_id'),
+    );
+    const orFilter = managedQuery?.searchParams.get('or') || '';
+    assert.ok(orFilter.includes(`rescheduleDate.gte.${selectedMonth}-01`));
+    assert.ok(orFilter.includes(`periodMonth.eq.${priorMonth}`));
   } finally {
     globalThis.fetch = originalFetch;
     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;

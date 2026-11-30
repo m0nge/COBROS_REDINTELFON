@@ -43,6 +43,7 @@ const SYSTEM_VALUE_KEYS = new Set([
   'callroundlabel',
   'paymentdate',
   'paymentmadeby',
+  'paymentamount',
   'paymentsanverifiedat',
   'paymentsanmonthamount',
   'pbxcall',
@@ -217,6 +218,7 @@ export const GestionReadOnlyModal: React.FC<GestionReadOnlyModalProps> = ({
   const rescheduleDate = values.rescheduleDate || values.scheduledDate || values.scheduledForDate;
   const paymentDate = values.paymentDate;
   const paymentMadeBy = values.paymentMadeBy;
+  const paymentAmount = values.paymentAmount ?? values.paymentSanMonthAmount;
   const customFields: Array<{ label: string; value: unknown }> = [];
   const consumedKeys = new Set<string>();
 
@@ -553,6 +555,12 @@ export const GestionReadOnlyModal: React.FC<GestionReadOnlyModalProps> = ({
               <ReadOnlyLine label="Fecha de reprogramación" value={rescheduleDate} />
               <ReadOnlyLine label="Fecha de pago" value={paymentDate} />
               <ReadOnlyLine label="Persona que realizó el pago" value={paymentMadeBy} />
+              <ReadOnlyLine
+                label="Monto pagado"
+                value={Number(paymentAmount) > 0
+                  ? `${currency}${Number(paymentAmount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  : undefined}
+              />
               <ReadOnlyLine
                 label="Duración de llamada"
                 value={record.durationSeconds && record.durationSeconds > 0 ? `${record.durationSeconds} segundos` : undefined}

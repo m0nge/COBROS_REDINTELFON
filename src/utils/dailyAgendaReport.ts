@@ -22,6 +22,8 @@ const TECHNICAL_DYNAMIC_KEYS = new Set([
   'callroundlabel',
   'paymentdate',
   'paymentmadeby',
+  'paymentamount',
+  'paymentsanmonthamount',
 ]);
 
 function valueText(value: unknown): string {
@@ -74,6 +76,7 @@ export function buildDailyAgendaReportRows(
       'Hora promesa': valueText(values.promiseTime),
       'Fecha de pago': valueText(values.paymentDate),
       'Persona que pagó': valueText(values.paymentMadeBy),
+      'Monto pagado': valueText(values.paymentAmount ?? values.paymentSanMonthAmount),
       Comprobante: evidenceName || (values.paymentEvidencePath ? 'Adjunto' : ''),
       Observaciones: record?.observations || '',
       'Campos adicionales': additionalFields(record),

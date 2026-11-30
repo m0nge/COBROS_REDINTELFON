@@ -42,3 +42,96 @@ test('admin payment registration from Escalados rejects clients without an open 
     globalThis.fetch = original;
   }
 });
+
+test('keeps the payment in the database when SAN telegestion fails', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const originalSanKey = process.env.SAN_TELEGESTION_API_KEY;
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const month = today.slice(0, 7);
+  const receiptPath = 'SV/CL001/admin-1/proof.pdf';
+  let rpcPayload: Record<string, any> | undefined;
+  let sanPayload: Record<string, any> | undefined;
+  const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  process.env.SUPABASE_URL = 'https://supabase.example.invalid';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'unit-test-only';
+  process.env.SAN_TELEGESTION_API_KEY = 'unit-test-only';
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/auth/v1/user')) return json({ id: 'auth-1' });
+    if (url.pathname.endsWith('/rest/v1/agentes')) {
+      return json([{ id: 'admin-1', auth_id: 'auth-1', nombre: 'Admin', email: 'admin@example.invalid', pais: 'SV', rol: 'admin', estado: 'activo' }]);
+    }
+    if (url.pathname.endsWith('/storage/v1/object/list/comprobantes-pago')) {
+      return json([{ name: 'proof.pdf' }]);
+    }
+    if (url.pathname.endsWith('/rest/v1/clientes')) {
+      return json([{ id: 'client-1', codigo: 'CL001', nombre: 'Cliente', correo: '', phone1: '', phone2: '', celular: '' }]);
+    }
+    if (url.pathname.endsWith('/rest/v1/rpc/register_payment_management')) {
+      rpcPayload = JSON.parse(String(init?.body || '{}'));
+      return json('management-1');
+    }
+    if (url.hostname === 'san.red.com.sv' && url.pathname === '/API/InsertarTelegestion') {
+      sanPayload = JSON.parse(String(init?.body || '{}'));
+      return json({ message: 'Unavailable' }, 503);
+    }
+    throw new Error(`Unexpected request ${url.pathname}`);
+  }) as typeof fetch;
+
+  try {
+    const res = recorder();
+    await pagoRealizadoHandler({
+      method: 'POST',
+      headers: { authorization: 'Bearer unit-test' },
+      body: {
+        pais: 'SV',
+        codigo_cliente: 'CL001',
+        mes: month,
+        fecha_pago: today,
+        monto_pagado: 125.5,
+        persona_pago: 'Cliente',
+        tipo_gestion: 'Email',
+        fecha_agenda: today,
+        valores_dinamicos: {
+          scheduledForDate: today,
+          paymentDate: today,
+          paymentEvidencePath: receiptPath,
+        },
+        comprobante: {
+          path: receiptPath,
+          nombre: 'proof.pdf',
+          tipo: 'application/pdf',
+          tamano: 1024,
+        },
+      },
+    }, res);
+
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    assert.equal(res.body?.sanSync?.status, 'failed');
+    assert.equal(res.body?.sanSync?.httpStatus, 503);
+    assert.equal(rpcPayload?.p_monto_recuperado, 125.5);
+    assert.equal(rpcPayload?.p_valores_dinamicos.paymentAmount, 125.5);
+    assert.equal(rpcPayload?.p_valores_dinamicos.paymentSanMonthAmount, 125.5);
+    assert.equal(rpcPayload?.p_valores_dinamicos.paymentSanVerifiedAt, undefined);
+    assert.equal(sanPayload?.Monto_recuperado, 125.5);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+    if (originalSanKey === undefined) delete process.env.SAN_TELEGESTION_API_KEY;
+    else process.env.SAN_TELEGESTION_API_KEY = originalSanKey;
+  }
+});

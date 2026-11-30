@@ -9,6 +9,7 @@ import {
 import {
   getElSalvadorDateKey,
   isNewDateWithinCurrentManagementMonth,
+  isValidFutureRescheduleDate,
 } from '../managementDates.js';
 import {
   fetchPbxCalls,
@@ -499,17 +500,13 @@ export default async function handler(req: any, res: any) {
         && recordState === 'Reprogramado'
         && (
           !rescheduleDate
-          || !isNewDateWithinCurrentManagementMonth(
-            scheduledForDate,
-            rescheduleDate,
-            todayKey,
-          )
+          || !isValidFutureRescheduleDate(rescheduleDate, todayKey)
         )
       ) {
         throw new ApiAuthError(
-          'La reprogramación debe quedar dentro del mes actual y en una fecha no vencida.',
+          'La reprogramación debe tener una fecha válida que no haya vencido.',
           422,
-          'RESCHEDULE_OUTSIDE_MANAGEMENT_MONTH',
+          'INVALID_RESCHEDULE_DATE',
         );
       }
       seenIds.add(sourceId);
