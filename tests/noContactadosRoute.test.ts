@@ -42,6 +42,13 @@ test('returns any monthly contact and paid codes only for the authenticated agen
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     requests.push(url);
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json([
+        { Codigo: 'CONTACTADO', codigocobros: 'AGENT' },
+        { Codigo: 'NO-RESPUESTA', codigocobros: 'AGENT' },
+        { Codigo: 'PAGADO', codigocobros: 'AGENT' },
+      ]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) {
       return Response.json({ id: 'auth-agent' });
     }
@@ -49,6 +56,8 @@ test('returns any monthly contact and paid codes only for the authenticated agen
       return Response.json([{
         id: 'agent-1',
         auth_id: 'auth-agent',
+        nombre: 'Agent Example',
+        email: 'agent@example.invalid',
         pais: 'GT',
         rol: 'agente',
         estado: 'activo',
@@ -99,8 +108,8 @@ test('returns any monthly contact and paid codes only for the authenticated agen
     assert.deepEqual(response.body?.contactedClientCodes, ['CONTACTADO', 'NO-RESPUESTA']);
     assert.deepEqual(response.body?.resolvedClientCodes, ['PAGADO']);
     assert.ok(requests.some((url) =>
-      url.pathname.endsWith('/rest/v1/asignaciones_cartera_fija')
-      && url.searchParams.get('agente_id') === 'eq.agent-1',
+      url.hostname === 'sapapi.red.com.sv'
+      && url.pathname.endsWith('/api/Cliente/clienteasignadocobros'),
     ));
   } finally {
     globalThis.fetch = originalFetch;

@@ -15,12 +15,18 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
 }) => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncLogs, setSyncLogs] = useState<string[]>([]);
+  const [serverLastSync, setServerLastSync] = useState('');
+  const [syncSchedule, setSyncSchedule] = useState('Revisando programación…');
+  const [syncState, setSyncState] = useState('');
 
   useEffect(() => {
     authenticatedApiFetch('/api/sync/status')
       .then((response) => response.json())
       .then((data) => {
         if (Array.isArray(data.syncLog)) setSyncLogs(data.syncLog);
+        if (data.scheduleLabel || data.schedule) setSyncSchedule(data.scheduleLabel || data.schedule);
+        if (data.lastSync) setServerLastSync(data.lastSync);
+        if (data.syncState) setSyncState(data.syncState);
       })
       .catch(console.warn);
   }, []);
@@ -32,6 +38,8 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
       const response = await authenticatedApiFetch('/api/sync/status');
       const data = await response.json();
       if (Array.isArray(data.syncLog)) setSyncLogs(data.syncLog);
+      if (data.lastSync) setServerLastSync(data.lastSync);
+      if (data.syncState) setSyncState(data.syncState);
     } catch (error) {
       console.error(error);
     } finally {
@@ -68,8 +76,10 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
             <div>
               <div className="text-xs text-slate-400 font-medium">Estado del Auto-Sync</div>
               <div className="text-sm font-bold text-emerald-400 flex items-center gap-1.5 mt-0.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                <span>Activo</span>
+                <span className={`w-2 h-2 rounded-full animate-ping ${syncState === 'error' ? 'bg-red-500' : 'bg-emerald-500'}`} />
+                <span className={syncState === 'error' ? 'text-red-400' : ''}>
+                  {syncState === 'running' ? 'En curso' : syncState === 'error' ? 'Error' : syncSchedule}
+                </span>
               </div>
             </div>
             <Clock className="w-5 h-5 text-slate-500" />
@@ -79,7 +89,13 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
             <div>
               <div className="text-xs text-slate-400 font-medium">Última Sincronización</div>
               <div className="text-xs font-mono font-bold text-slate-200 mt-0.5">
-                {lastSyncTimestamp ? new Date(lastSyncTimestamp).toLocaleTimeString() : 'Sin registro'}
+                {(serverLastSync || lastSyncTimestamp)
+                  ? new Date(serverLastSync || lastSyncTimestamp).toLocaleString('es-SV', {
+                    timeZone: 'America/El_Salvador',
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                  })
+                  : 'Sin registro'}
               </div>
             </div>
             <button
@@ -114,9 +130,8 @@ export const SyncStatusModal: React.FC<SyncStatusModalProps> = ({
         <div className="space-y-2 pt-2 border-t border-slate-800">
           <span className="text-xs font-bold text-slate-300">Automatización segura</span>
           <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] text-slate-400">
-            La sincronización se ejecuta desde el servidor. Las claves de SAP y los secretos de cron
-            deben permanecer en las variables de entorno de Vercel, nunca en el navegador ni en este
-            panel.
+            La sincronización se ejecuta desde el servidor. La clave de SAP debe permanecer como
+            variable secreta del entorno de Coolify, nunca en el navegador ni en este panel.
           </div>
         </div>
 

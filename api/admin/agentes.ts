@@ -2,6 +2,7 @@ import type { AgentProfileRow } from '../../server/supabaseAuth.js';
 import {
   ApiAuthError,
   authenticateAgentRequest,
+  getAssignedClientCodesForAgent,
   respondAuthError,
   supabaseAuthAdminRequest,
   supabaseRestRequest,
@@ -63,9 +64,10 @@ async function patchAgent(id: string, updates: Record<string, unknown>, context:
 }
 
 async function hasRelatedRecords(agentId: string, context: any) {
+  const sapAssignments = await getAssignedClientCodesForAgent(context, agentId);
+  if (sapAssignments.size > 0) return true;
   const tables = [
     'asignaciones_cartera',
-    'asignaciones_cartera_fija',
     'bitacora_gestiones',
     'escalaciones_criticas',
   ];

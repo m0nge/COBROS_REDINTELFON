@@ -105,6 +105,9 @@ test('refreshes stale assigned SAN snapshots before calculating agenda eligibili
     const method = String(init?.method || 'GET').toUpperCase();
     requests.push({ method, path: `${url.host}${url.pathname}${url.search}` });
 
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return json([{ Codigo: code, codigocobros: 'AGENT' }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) return json({ id: 'auth-agent' });
     if (url.pathname.endsWith('/rest/v1/agentes')) {
       return json([{
@@ -284,6 +287,9 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
     const url = new URL(String(input));
     const method = String(init?.method || 'GET').toUpperCase();
     requests.push(url);
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return json([{ Codigo: code, codigocobros: 'AGENT' }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) return json({ id: 'auth-admin' });
     if (url.pathname.endsWith('/rest/v1/agentes')) {
       if (url.searchParams.has('auth_id')) {
@@ -484,6 +490,9 @@ test('selected-month summaries include prior-month reschedules and payments', as
       return url.searchParams.has('auth_id')
         ? json([{ id: 'admin-1', auth_id: 'auth-admin', nombre: 'Admin', email: 'admin@example.invalid', pais: 'SV', rol: 'admin', estado: 'activo' }])
         : json([{ id: 'agent-1', nombre: 'Agent Example', pais: 'SV', rol: 'agente', estado: 'activo' }]);
+    }
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return json([{ Codigo: code, codigocobros: 'AGENT' }]);
     }
     if (url.pathname.endsWith('/rest/v1/asignaciones_cartera_fija')) {
       return json([{ codigo_cliente: code }]);

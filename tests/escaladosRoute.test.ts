@@ -22,6 +22,12 @@ function withFetch(role: 'agente' | 'admin', options: { attempts: number; openEs
     const method = String(init?.method || 'GET').toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     if (method !== 'GET') writes.push({ path: url.pathname, body });
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json([
+        { Codigo: 'CL001', gestor: 'USUARIO' },
+        { Codigo: 'CL001', gestor: 'GESTORDUENO' },
+      ]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) return Response.json({ id: 'auth-1' });
     if (url.pathname.endsWith('/rest/v1/agentes')) {
       const ownerLookup = url.searchParams.get('id') === 'eq.owner-1';

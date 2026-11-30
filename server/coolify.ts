@@ -14,6 +14,7 @@ import syncStatusHandler from '../api/sync/status';
 import syncClientesHandler from '../api/sync-clientes';
 import syncContactosHandler from '../api/sync-contactos';
 import { listPbxCallsHandler, pbxAudioHandler } from './routes/pbxCalls';
+import { startDailySapCobrosSync } from './dailySapCobrosSync.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -52,5 +53,7 @@ const server = app.listen(port, '0.0.0.0', () => {
 server.on('error', (error) => {
   console.error('Server listen error:', error);
 });
+
+startDailySapCobrosSync();
 
 export default app;

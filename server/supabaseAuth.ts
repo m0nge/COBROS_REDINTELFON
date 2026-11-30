@@ -1,3 +1,11 @@
+import {
+  getSapCobrosPortfolio,
+  mapSapPortfolioAssignments,
+  type SapCountry,
+  type SapPortfolioAgent,
+  type SapPortfolioAssignment,
+} from './sapCobrosPortfolio.js';
+
 export interface AgentProfileRow {
   id: string;
   auth_id: string | null;
@@ -104,30 +112,67 @@ export function assertAgentCountryAccess(context: AuthenticatedAgent, country: s
   }
 }
 
+function toSapPortfolioAgent(row: AgentProfileRow): SapPortfolioAgent {
+  return {
+    id: row.id,
+    name: row.nombre,
+    email: row.email,
+    country: row.pais,
+    role: row.rol,
+    status: row.estado,
+  };
+}
+
+export async function getSapPortfolioAssignmentRows(
+  country: SapCountry,
+  context?: AuthenticatedAgent,
+): Promise<{ clients: Record<string, unknown>[]; agents: AgentProfileRow[]; assignments: SapPortfolioAssignment[]; lastSync: string }> {
+  const [portfolio, agentResult] = await Promise.all([
+    getSapCobrosPortfolio(country),
+    supabaseRestRequest(
+      `agentes?${new URLSearchParams({
+        select: 'id,auth_id,nombre,email,telefono,pais,rol,estado,avatar_url,extension_pbx,tasa_efectividad',
+        pais: `eq.${country}`,
+        rol: 'eq.agente',
+        estado: 'eq.activo',
+        order: 'nombre.asc',
+        limit: '1000',
+      })}`,
+      {},
+      context,
+    ),
+  ]);
+  if (!Array.isArray(agentResult.body)) {
+    throw new ApiAuthError('No se pudo cargar el equipo para asignar la cartera SAP.', 502, 'AGENT_ROSTER_UNAVAILABLE');
+  }
+  const agents = agentResult.body as AgentProfileRow[];
+  return {
+    clients: portfolio.clients,
+    agents,
+    assignments: mapSapPortfolioAssignments(
+      portfolio.clients,
+      agents.map(toSapPortfolioAgent),
+      country,
+    ),
+    lastSync: portfolio.lastSync,
+  };
+}
+
 export async function getAssignedClientCodes(context: AuthenticatedAgent): Promise<Set<string>> {
-  const params = new URLSearchParams({
-    select: 'codigo_cliente',
-    pais: `eq.${context.agent.pais}`,
-    order: 'codigo_cliente.asc',
-    limit: '5000',
-  });
-  if (context.agent.rol !== 'admin') {
-    params.set('agente_id', `eq.${context.agent.id}`);
+  const portfolio = await getSapPortfolioAssignmentRows(context.agent.pais, context);
+  if (context.agent.rol === 'admin') {
+    return new Set(
+      portfolio.clients
+        .map((row) => String(
+          row.Codigo || row.codigo || row.code || row.Codigo_Cliente || row.codigo_cliente || '',
+        ).trim().toUpperCase())
+        .filter(Boolean),
+    );
   }
-
-  const { body } = await supabaseRestRequest(
-    `asignaciones_cartera_fija?${params.toString()}`,
-    {},
-    context,
-  );
-  if (!Array.isArray(body)) {
-    throw new ApiAuthError('No se pudo verificar la cartera asignada.', 502, 'ASSIGNMENTS_UNAVAILABLE');
-  }
-
   return new Set(
-    body
-      .map((row: any) => String(row.codigo_cliente || '').trim().toUpperCase())
-      .filter(Boolean),
+    portfolio.assignments
+      .filter((row) => row.agente_id === context.agent.id)
+      .map((row) => row.codigo_cliente),
   );
 }
 
@@ -140,37 +185,24 @@ export async function getAssignedClientCodesForAgent(
   }
 
   const agentParams = new URLSearchParams({
-    select: 'id',
+    select: 'id,auth_id,nombre,email,telefono,pais,rol,estado,avatar_url,extension_pbx,tasa_efectividad',
     id: `eq.${agentId}`,
     pais: `eq.${context.agent.pais}`,
     rol: 'eq.agente',
     limit: '1',
   });
-  const { body: agentRows } = await supabaseRestRequest(`agentes?${agentParams.toString()}`, {}, context);
-  if (!Array.isArray(agentRows) || agentRows.length === 0) {
+  const { body: agentRows } = await supabaseRestRequest(`agentes?${agentParams}`, {}, context);
+  const agent = Array.isArray(agentRows) ? agentRows[0] as AgentProfileRow | undefined : undefined;
+  if (!agent) {
     throw new ApiAuthError('El agente no existe en el país seleccionado.', 404, 'AGENT_NOT_FOUND');
   }
-
-  const assignmentParams = new URLSearchParams({
-    select: 'codigo_cliente',
-    pais: `eq.${context.agent.pais}`,
-    agente_id: `eq.${agentId}`,
-    order: 'codigo_cliente.asc',
-    limit: '5000',
-  });
-  const { body } = await supabaseRestRequest(
-    `asignaciones_cartera_fija?${assignmentParams.toString()}`,
-    {},
-    context,
-  );
-  if (!Array.isArray(body)) {
-    throw new ApiAuthError('No se pudo verificar la cartera asignada.', 502, 'ASSIGNMENTS_UNAVAILABLE');
-  }
-
+  const portfolio = await getSapCobrosPortfolio(context.agent.pais);
   return new Set(
-    body
-      .map((row: any) => String(row.codigo_cliente || '').trim().toUpperCase())
-      .filter(Boolean),
+    mapSapPortfolioAssignments(
+      portfolio.clients,
+      [{ ...toSapPortfolioAgent(agent), status: 'activo' }],
+      context.agent.pais,
+    ).map((row) => row.codigo_cliente),
   );
 }
 
@@ -185,22 +217,8 @@ export async function assertAgentClientAccess(
     throw new ApiAuthError('Código de cliente requerido.', 400, 'CLIENT_REQUIRED');
   }
   if (context.agent.rol === 'admin') return;
-
-  const params = new URLSearchParams({
-    // The fixed-assignment table is keyed by country/client/agent and may not
-    // have an `id` column. Select a column guaranteed by its schema instead.
-    select: 'codigo_cliente',
-    pais: `eq.${context.agent.pais}`,
-    codigo_cliente: `eq.${normalizedCode}`,
-    agente_id: `eq.${context.agent.id}`,
-    limit: '1',
-  });
-  const { body } = await supabaseRestRequest(
-    `asignaciones_cartera_fija?${params.toString()}`,
-    {},
-    context,
-  );
-  if (!Array.isArray(body) || body.length === 0) {
+  const assignedCodes = await getAssignedClientCodes(context);
+  if (!assignedCodes.has(normalizedCode)) {
     throw new ApiAuthError('Este cliente no pertenece a tu cartera asignada.', 403, 'CLIENT_ACCESS_DENIED');
   }
 }

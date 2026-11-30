@@ -48,6 +48,9 @@ function makeFetch(promiseDate: string, sanInvoices?: Record<string, unknown>[])
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ method, path: url.pathname, body });
 
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json([{ Codigo: 'CL001', codigocobros: 'AGENT' }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) {
       return Response.json({ id: 'auth-user-1', email: 'agent@example.invalid' });
     }

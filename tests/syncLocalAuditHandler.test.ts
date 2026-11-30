@@ -30,6 +30,9 @@ async function runSync(source: 'live' | 'general-portfolio', existingRows: Array
     const method = String(init?.method || 'GET').toUpperCase();
     requests.push({ method, url: url.toString() });
 
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json([{ Codigo: 'CL001', codigocobros: 'AGENT' }]);
+    }
     if (url.hostname === 'san.red.com.sv' && url.pathname === '/API/InsertarTelegestion') {
       sanBodies.push(JSON.parse(String(init?.body || '{}')));
       return new Response('OK', { status: 200 });

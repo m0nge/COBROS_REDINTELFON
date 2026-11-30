@@ -186,7 +186,7 @@ async function fetchJson(url: string, init: RequestInit, system: 'SAP' | 'SUPABA
 }
 
 async function fetchCountry(country: Country, sapKey: string): Promise<unknown[]> {
-  const url = new URL('https://sapapi.red.com.sv/api/Cliente/clienteasignado');
+  const url = new URL('https://sapapi.red.com.sv/api/Cliente/clienteasignadocobros');
   url.searchParams.set('var_pais', country);
   const payload = await fetchJson(
     url.toString(),

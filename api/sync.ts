@@ -1,4 +1,5 @@
 import { authenticateAgentRequest, respondAuthError } from '../server/supabaseAuth.js';
+import { runSapCobrosCountrySync } from '../server/dailySapCobrosSync.js';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -9,13 +10,19 @@ export default async function handler(req: any, res: any) {
 
   try {
     const { agent } = await authenticateAgentRequest(req);
-    return res.status(501).json({
-      success: false,
-      error: 'SYNC_NOT_IMPLEMENTED',
-      pais: agent.pais,
-      message: 'La actualización manual consulta la cartera autenticada directamente; no se usa un conteo global.',
+    const result = await runSapCobrosCountrySync(agent.pais, true);
+    return res.status(200).json({
+      success: true,
+      pais: result.country,
+      lastSync: result.lastSync,
+      counts: {
+        sv: result.country === 'SV' ? result.clients : 0,
+        gt: result.country === 'GT' ? result.clients : 0,
+      },
+      sanWarning: result.sanWarning,
     });
   } catch (error) {
-    return respondAuthError(res, error);
+    if (error instanceof Error && 'status' in error) return respondAuthError(res, error);
+    return res.status(502).json({ success: false, error: 'SAP_SYNC_FAILED' });
   }
 }

@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  mapSapPortfolioAssignments,
+  type SapCobrosClient,
+  type SapPortfolioAgent,
+} from '../server/sapCobrosPortfolio.ts';
+
+const agents: SapPortfolioAgent[] = [
+  { id: 'sv-1', name: 'Mirna Dalila Castillo', email: 'mdcastillo@red.com.sv', country: 'SV', role: 'agente', status: 'activo' },
+  { id: 'sv-2', name: 'Nelson Barahona', email: 'nbarahona@red.com.sv', country: 'SV', role: 'agente', status: 'activo' },
+  { id: 'gt-1', name: 'Karla Reyna de Leon', email: 'kreyna@red.com.gt', country: 'GT', role: 'agente', status: 'activo' },
+  { id: 'gt-2', name: 'Miriam Sandoval Wong', email: 'mfsandoval@red.com.gt', country: 'GT', role: 'agente', status: 'activo' },
+];
+
+test('maps SV cobros codes to the matching active agents', () => {
+  const clients: SapCobrosClient[] = [
+    { Codigo: 'CL000001', codigocobros: 'MDCASTILLO' },
+    { Codigo: 'CL000002', codigocobros: 'NBARAHONA' },
+  ];
+
+  assert.deepEqual(mapSapPortfolioAssignments(clients, agents, 'SV'), [
+    { pais: 'SV', codigo_cliente: 'CL000001', agente_id: 'sv-1' },
+    { pais: 'SV', codigo_cliente: 'CL000002', agente_id: 'sv-2' },
+  ]);
+});
+
+test('maps GT names and a shared owner while leaving blank owners unassigned', () => {
+  const clients: SapCobrosClient[] = [
+    { Codigo: 'CL000101', gestor: 'KARLA REYNA DE LEON' },
+    { Codigo: 'CL000102', gestor: 'MIRIAM SANDOVAL WONG' },
+    { Codigo: 'CL000103', gestor: 'KREYNA/MSANDOVAL' },
+    { Codigo: 'CL000104', gestor: '' },
+  ];
+
+  assert.deepEqual(mapSapPortfolioAssignments(clients, agents, 'GT'), [
+    { pais: 'GT', codigo_cliente: 'CL000101', agente_id: 'gt-1' },
+    { pais: 'GT', codigo_cliente: 'CL000102', agente_id: 'gt-2' },
+    { pais: 'GT', codigo_cliente: 'CL000103', agente_id: 'gt-1' },
+    { pais: 'GT', codigo_cliente: 'CL000103', agente_id: 'gt-2' },
+  ]);
+});
+
+test('keeps all 37 clients without a SAP owner unassigned', () => {
+  const clients: SapCobrosClient[] = Array.from({ length: 37 }, (_, index) => ({
+    Codigo: `UNASSIGNED-${index + 1}`,
+    gestor: '',
+    codigocobros: '',
+  }));
+  assert.deepEqual(mapSapPortfolioAssignments(clients, agents, 'GT'), []);
+});
+
+test('does not assign clients to inactive agent profiles', () => {
+  const inactiveAgent = { ...agents[0], status: 'inactivo' };
+  assert.deepEqual(
+    mapSapPortfolioAssignments([{ Codigo: 'CL000001', codigocobros: 'MDCASTILLO' }], [inactiveAgent], 'SV'),
+    [],
+  );
+});
