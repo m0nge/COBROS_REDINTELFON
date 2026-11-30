@@ -23,11 +23,14 @@ ENV NODE_ENV=production \
   PORT=3000
 
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN apk add --no-cache curl \
+  && npm ci --omit=dev \
+  && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/api ./api
 COPY --from=builder /app/server ./server
+COPY --from=builder /app/src/utils/managementEligibility.ts ./src/utils/managementEligibility.ts
 
 RUN addgroup -S nodejs -g 1001 \
   && adduser -S nodeapp -u 1001 -G nodejs \
@@ -38,6 +41,6 @@ USER nodeapp
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD curl --fail --silent --show-error http://127.0.0.1:3000/api/health >/dev/null || exit 1
 
 CMD ["./node_modules/.bin/tsx", "server/coolify.ts"]
