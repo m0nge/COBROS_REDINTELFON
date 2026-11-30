@@ -51,10 +51,9 @@ import { INITIAL_MESSAGE_SCRIPTS } from '../data/mockData';
 import {
   getElSalvadorDateKey,
   getElSalvadorDateParts,
-  isFutureRescheduleDateWithinMonth,
+  isValidFutureRescheduleDate,
 } from '../utils/gestionDates';
 import { resolveContactAutofill } from '../utils/contactAutofill';
-import { isCurrentMonthBalanceCleared } from '../utils/currentMonthBalance';
 import { sanitizeTelephoneNumber } from '../utils/phone';
 import { requiresPbxCallSelection } from '../utils/pbxManagement';
 import { normalizeToBusinessDay } from '../utils/moraLogic';
@@ -376,6 +375,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     String(existingValues.paymentDate || getElSalvadorDateKey())
   );
   const [paymentMadeBy, setPaymentMadeBy] = useState(String(existingValues.paymentMadeBy || ''));
+  const [paymentAmount, setPaymentAmount] = useState(
+    String(existingValues.paymentAmount || existingValues.paymentSanMonthAmount || '')
+  );
   const [paymentReceiptFile, setPaymentReceiptFile] = useState<File | null>(null);
   const [deadlineDate, setDeadlineDate] = useState<string>(
     existingRecord?.deadlineDate || ''
@@ -1173,7 +1175,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         ? `por WhatsApp al teléfono ${phoneForContact || '[número]'}`
         : `al teléfono ${phoneForContact || client.phone1 || client.celular || '[número]'}`;
     const agreementDetails = isPaymentOutcome
-      ? `Pago reportado por ${paymentMadeBy.trim() || '[persona que realizó el pago]'} el ${paymentDate || '[fecha de pago]'}. Comprobante adjunto.`
+      ? `Pago reportado por ${paymentMadeBy.trim() || '[persona que realizó el pago]'} el ${paymentDate || '[fecha de pago]'} por ${client.country === 'GT' ? 'Q' : '$'}${paymentAmount || '[monto]'}. Comprobante adjunto.`
       : successfulContact === 'Sí'
       ? [
           `Se contactó a ${client.name}.`,
@@ -1181,9 +1183,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           `Prometió pagar ${client.country === 'GT' ? 'Q' : '$'}${committedAmount || '[monto]'} el ${deadlineDate || '[fecha]'}${promiseTime ? ` a las ${promiseTime}` : ''}.`,
         ].join(' ')
       : '';
-    const rescheduleIsInCurrentMonth = existingRecord
-      ? Boolean(rescheduleDate || existingValues.rescheduleDate || existingValues.scheduledDate)
-      : isFutureRescheduleDateWithinMonth(rescheduleDate, todayKey, currentMonthEnd);
+    const existingRescheduleDate = String(existingValues.rescheduleDate || existingValues.scheduledDate || '').slice(0, 10);
+    const rescheduleDateIsValid = rescheduleDate === existingRescheduleDate
+      ? Boolean(rescheduleDate)
+      : isValidFutureRescheduleDate(rescheduleDate, todayKey);
     const mandatoryValid = Boolean(managementType && successfulContact);
     const existingReceiptType = String(existingValues.paymentEvidenceMime || '');
     const existingReceiptSize = Number(existingValues.paymentEvidenceSize);
@@ -1205,9 +1208,15 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         : existingReceiptValid
     );
     const paymentDateValid = /^\d{4}-\d{2}-\d{2}$/.test(paymentDate) && paymentDate <= todayKey;
+    const reportedPaymentAmount = Number(paymentAmount);
+    const paymentAmountValid = Number.isFinite(reportedPaymentAmount)
+      && reportedPaymentAmount > 0
+      && reportedPaymentAmount <= 999999999999.99
+      && Math.abs(Math.round(reportedPaymentAmount * 100) - reportedPaymentAmount * 100) < 0.0000001;
     const agreementValid = isPaymentOutcome
       ? canRecordPaid
         && paymentDateValid
+        && paymentAmountValid
         && paymentMadeBy.trim().length >= 2
         && receiptTypeValid
         && receiptSizeValid
@@ -1220,14 +1229,12 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           amount > 0
         )
       : successfulContact === 'No'
-        ? rescheduleIsInCurrentMonth
+        ? rescheduleDateIsValid
         : false;
     const reasons: string[] = [];
     if (!mandatoryValid) reasons.push('Selecciona el resultado de la gestión.');
-    if (isPaymentOutcome && !canRecordPaid) {
-      reasons.push(`Pago realizado solo se habilita cuando SAN está verificado y el saldo pendiente del mes actual es ${formatSanCurrency(0, client.country)}.`);
-    }
     if (isPaymentOutcome && !paymentDateValid) reasons.push('Selecciona una fecha de pago válida, no futura.');
+    if (isPaymentOutcome && !paymentAmountValid) reasons.push('Ingresa el monto pagado, mayor a cero y con máximo dos decimales.');
     if (isPaymentOutcome && paymentMadeBy.trim().length < 2) reasons.push('Indica quién realizó el pago.');
     if (isPaymentOutcome && !receiptTypeValid) reasons.push('Adjunta un comprobante en PDF, JPG, PNG, WEBP o GIF.');
     if (isPaymentOutcome && !receiptSizeValid) reasons.push('El comprobante no puede superar 50 MB.');
@@ -1240,8 +1247,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       else if (!isPromiseDateValid) reasons.push('La fecha de promesa debe quedar dentro del mes actual y no puede estar vencida.');
       if (!Number.isFinite(amount) || amount <= 0) reasons.push('Ingresa un monto válido mayor a cero.');
     }
-    if (successfulContact === 'No' && !rescheduleIsInCurrentMonth) {
-      reasons.push(`Selecciona una fecha futura dentro de ${currentMonthLabel}.`);
+    if (successfulContact === 'No' && !rescheduleDateIsValid) {
+      reasons.push('Selecciona una fecha futura válida para reprogramar.');
     }
     if (invalidContactIndex >= 0) {
       reasons.push(`Revisa el contacto nuevo ${invalidContactIndex + 1}: nombre de al menos 6 letras, teléfono de 8 dígitos, correo válido y cargo de máximo 120 caracteres.`);
@@ -1457,6 +1464,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       paymentOutcome: isPaymentOutcome ? 'payment_received' : undefined,
       paymentDate: isPaymentOutcome ? paymentDate : undefined,
       paymentMadeBy: isPaymentOutcome ? paymentMadeBy.trim() : undefined,
+      paymentAmount: isPaymentOutcome ? reportedPaymentAmount : undefined,
+      paymentSanMonthAmount: isPaymentOutcome ? reportedPaymentAmount : undefined,
       paymentEvidencePath,
       paymentEvidenceName: isPaymentOutcome
         ? paymentReceiptFile?.name || existingValues.paymentEvidenceName
@@ -1596,6 +1605,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             scheduledForDate,
             periodMonth: finalDynamicValues.periodMonth,
             paymentOutcome: 'payment_received',
+            paymentAmount: finalDynamicValues.paymentAmount,
             summaryOnly: true,
             pbxCall: finalDynamicValues.pbxCall,
             pbxTranscriptReview: finalDynamicValues.pbxTranscriptReview,
@@ -1614,6 +1624,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             scheduledForDate,
             periodMonth: finalDynamicValues.periodMonth,
             paymentOutcome: 'payment_received',
+            paymentAmount: finalDynamicValues.paymentAmount,
             summaryOnly: true,
             pbxCall: finalDynamicValues.pbxCall,
             pbxTranscriptReview: finalDynamicValues.pbxTranscriptReview,
@@ -1663,6 +1674,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             mes: currentMonthKey,
             fecha_pago: paymentDate,
             persona_pago: paymentMadeBy.trim(),
+            monto_pagado: reportedPaymentAmount,
             tipo_gestion: savedManagementChannel,
             observaciones: finalObservations,
             fecha_agenda: scheduledForDate,
@@ -1794,10 +1806,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const equipment = san360?.equipment || [];
   const invoiceDataVerified =
     san360?.invoiceDataAvailable === true && san360?.invoiceBalancesComplete === true;
-  const canRecordPaid = !hidePaymentOptions && (
-    existingRecord?.agreement === 'Pago realizado'
-    || isCurrentMonthBalanceCleared(san360)
-  );
+  const canRecordPaid = !hidePaymentOptions;
 
   const rawPendientes = rawInvoices.filter((invoice) => {
     const outstanding = getSanInvoiceOutstanding(invoice);
@@ -3503,7 +3512,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   </div>
                   {canRecordPaid && (
                     <p className="mt-1 text-[10px] text-emerald-300">
-                      SAN verificado: saldo pendiente del mes actual {formatSanCurrency(0, client.country)}.
+                      Registra el monto que reportó el cliente y adjunta su comprobante.
                     </p>
                   )}
                   {savedManagementChannel === 'WhatsApp' && successfulContact === 'Sí' && !isPaymentOutcome && (
@@ -3517,9 +3526,23 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   <div className="space-y-4">
                     <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 p-4 space-y-3">
                       <p className="text-[11px] text-emerald-200">
-                        Pago del mes actual confirmado en SAN. Para cerrar la gestión se requiere fecha, persona que pagó y comprobante.
+                        Para registrar el pago, completa el monto reportado, la fecha, quién pagó y adjunta el comprobante.
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-semibold text-slate-300">Monto pagado *</label>
+                          <input
+                            type="number"
+                            min="0.01"
+                            max="999999999999.99"
+                            step="0.01"
+                            inputMode="decimal"
+                            value={paymentAmount}
+                            onChange={(event) => setPaymentAmount(event.target.value)}
+                            placeholder={client.country === 'GT' ? 'Q 0.00' : '$ 0.00'}
+                            className="w-full px-3 py-2 text-xs rounded-xl glass-input"
+                          />
+                        </div>
                         <div className="space-y-1">
                           <label className="text-[11px] font-semibold text-slate-300">Fecha en que se realizó el pago *</label>
                           <DateInput
@@ -3762,13 +3785,12 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                       <DateInput
                         value={rescheduleDate}
                         min={todayKey}
-                        max={currentMonthEnd}
                         onChange={(value) => setRescheduleDate(normalizeRescheduleDate(value))}
                         ariaLabel="Fecha para reprogramar la gestión"
                         className="min-w-0 flex-1 px-3 py-2.5 text-sm rounded-xl glass-input font-mono"
                       />
                       <p className="text-[10px] text-slate-500">
-                        Si no hubo contacto, puedes reprogramar para cualquier fecha futura de este mes. La agenda respetará esa fecha y solo mostrará días hábiles.
+                        Si no hubo contacto, puedes reprogramar para cualquier fecha futura, incluso de otro mes. La gestión aparecerá en la agenda de la fecha elegida.
                       </p>
                     </div>
                     <div className="space-y-1.5">
@@ -4176,7 +4198,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-blue-300 flex items-center gap-1.5">
                     <CalendarClock className="w-4 h-4" />
-                    <span>Reprogramar gestión dentro de este mes</span>
+                    <span>Reprogramar gestión</span>
                   </h4>
                 </div>
 
@@ -4186,7 +4208,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     <DateInput
                       value={rescheduleDate}
                       min={todayKey}
-                      max={currentMonthEnd}
                       onChange={(value) => setRescheduleDate(normalizeRescheduleDate(value))}
                       ariaLabel="Fecha de reprogramación"
                       className="min-w-0 flex-1 px-3 py-2 text-xs rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:border-blue-400"
@@ -4219,7 +4240,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!isFutureRescheduleDateWithinMonth(rescheduleDate, todayKey, currentMonthEnd)}
+                    disabled={!isValidFutureRescheduleDate(rescheduleDate, todayKey)}
                     onClick={() => {
                       if (onRescheduleClient && rescheduleDate) {
                         onRescheduleClient(client.code, rescheduleDate, rescheduleReason);

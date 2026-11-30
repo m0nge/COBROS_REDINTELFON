@@ -24,7 +24,7 @@ import { HardRefreshButton } from './components/HardRefreshButton';
 import { Loader2 } from 'lucide-react';
 import {
   getElSalvadorDateKey,
-  isFutureRescheduleDateWithinMonth,
+  isValidFutureRescheduleDate,
   mergeManagementRecords,
 } from './utils/gestionDates';
 import { cleanHardRefreshUrl } from './utils/hardRefresh';
@@ -839,10 +839,8 @@ export default function App() {
       ? `${todayParts[0]}-${todayParts[1]}-${String(targetDate).padStart(2, '0')}`
       : targetDate.slice(0, 10);
     const validTarget = Number(validDate.slice(8, 10));
-    const [year, month] = todayParts.map(Number);
-    const monthEnd = `${today.slice(0, 7)}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
-    if (!isFutureRescheduleDateWithinMonth(validDate, today, monthEnd)) {
-      showToast('La fecha de reprogramación debe ser futura y estar dentro del mes actual.');
+    if (!isValidFutureRescheduleDate(validDate, today)) {
+      showToast('La fecha de reprogramación debe ser hoy o una fecha futura válida.');
       return;
     }
     const [scheduledYear, scheduledMonth] = validDate.split('-').map(Number);

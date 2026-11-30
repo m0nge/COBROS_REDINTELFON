@@ -18,7 +18,7 @@ import {
   preserveCompletedDailySlots,
   selectDailyAgendaRefillCandidates,
 } from '../src/utils/dailyAgenda.ts';
-import { isFutureRescheduleDateWithinMonth } from '../src/utils/gestionDates.ts';
+import { isValidFutureRescheduleDate } from '../src/utils/gestionDates.ts';
 
 const clients = (count: number) => Array.from(
   { length: count },
@@ -35,11 +35,12 @@ test('includes assigned clients with SAN-verified overdue promises without a sep
   assert.deepEqual(candidates.map((client) => client.code), ['CL000002']);
 });
 
-test('future reschedules are allowed through month end, including after day 21', () => {
-  assert.equal(isFutureRescheduleDateWithinMonth('2026-11-26', '2026-11-23', '2026-11-30'), true);
-  assert.equal(isFutureRescheduleDateWithinMonth('2026-11-22', '2026-11-23', '2026-11-30'), false);
-  assert.equal(isFutureRescheduleDateWithinMonth('2026-12-01', '2026-11-23', '2026-11-30'), false);
-  assert.equal(isFutureRescheduleDateWithinMonth('2026-11-31', '2026-11-23', '2026-11-30'), false);
+test('future reschedules can cross months and reject past or impossible dates', () => {
+  assert.equal(isValidFutureRescheduleDate('2026-11-26', '2026-11-23'), true);
+  assert.equal(isValidFutureRescheduleDate('2026-11-22', '2026-11-23'), false);
+  assert.equal(isValidFutureRescheduleDate('2026-12-01', '2026-11-23'), true);
+  assert.equal(isValidFutureRescheduleDate('2026-02-29', '2026-01-01'), false);
+  assert.equal(isValidFutureRescheduleDate('2026-11-31', '2026-11-23'), false);
 });
 
 test('daily completion is measured against the work actually assigned when fewer than quota', () => {
@@ -223,6 +224,15 @@ test('late-month follow-up honors the latest saved no-contact reschedule date', 
       countable: true,
     },
   ], '2026-11')], [['CL-RESCHEDULED', null]]);
+  assert.deepEqual([...buildLatestExplicitRescheduleDates([{
+    clientCode: 'CL-CROSS-MONTH',
+    agreement: 'Sin Acuerdo',
+    assignedDate: '2026-11-30',
+    rescheduleDate: '2026-12-01',
+    status: 'Reprogramado',
+    timestamp: '2026-11-30T16:00:00.000Z',
+    countable: true,
+  }], '2026-12')], [['CL-CROSS-MONTH', '2026-12-01']]);
 });
 
 test('late-month follow-ups include only due reschedules or unpaid promises', () => {
@@ -684,6 +694,18 @@ test('keeps promise clients available for future follow-ups but excludes paid cl
   );
 
   assert.deepEqual([...unavailable].sort(), ['CL000001', 'CL000003']);
+});
+
+test('a payment blocks the next month only, not later months', () => {
+  const payment = {
+    clientCode: 'CL-PAID-NOVEMBER',
+    agreement: 'Pago realizado',
+    periodMonth: '2026-11',
+    assignedDate: '2026-11-30',
+    countable: true,
+  };
+  assert.deepEqual([...buildFutureAgendaUnavailableCodes([], [payment], '2026-12')], ['CL-PAID-NOVEMBER']);
+  assert.deepEqual([...buildFutureAgendaUnavailableCodes([], [payment], '2027-01')], []);
 });
 
 test('can still fill 40 future slots when most earlier contacts were promises', () => {

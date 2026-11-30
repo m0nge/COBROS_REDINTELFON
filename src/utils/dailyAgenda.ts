@@ -107,6 +107,7 @@ export interface FutureAgendaManagementRecord {
   clientCode: string;
   agreement?: string | null;
   paymentOutcome?: string | null;
+  periodMonth?: string | null;
   assignedDate?: string | null;
   deadlineDate?: string | null;
   promiseVerificationStatus?: string | null;
@@ -123,7 +124,7 @@ export function buildLatestExplicitRescheduleDates(
 ): Map<string, string | null> {
   const latestByClient = new Map<string, FutureAgendaManagementRecord>();
   for (const record of records) {
-    if (!record.countable || String(record.assignedDate || '').slice(0, 7) !== monthKey) continue;
+    if (!record.countable) continue;
     const code = String(record.clientCode || '').trim().toUpperCase();
     if (!code) continue;
     const existing = latestByClient.get(code);
@@ -175,7 +176,15 @@ export function buildFutureAgendaUnavailableCodes(
     const agreement = String(record.agreement || '').toLocaleLowerCase();
     const isPayment = agreement.includes('pago realizado')
       || record.paymentOutcome === 'payment_received';
-    if (!isPayment || String(record.assignedDate || '').slice(0, 7) !== monthKey) continue;
+    const paymentMonth = String(record.periodMonth || record.assignedDate || '').slice(0, 7);
+    const [year, month] = monthKey.split('-').map(Number);
+    const previousMonth = month === 1
+      ? `${year - 1}-12`
+      : `${year}-${String(month - 1).padStart(2, '0')}`;
+    const isPaidInSelectedMonth = paymentMonth === monthKey;
+    const isPaidInImmediatelyPreviousMonth = Boolean(record.periodMonth)
+      && paymentMonth === previousMonth;
+    if (!isPayment || (!isPaidInSelectedMonth && !isPaidInImmediatelyPreviousMonth)) continue;
 
     const code = String(record.clientCode || '').trim().toUpperCase();
     if (code) unavailableCodes.add(code);

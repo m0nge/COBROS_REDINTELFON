@@ -13,10 +13,10 @@ import {
   verifyPbxCall,
 } from '../pbx.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
-import { verifySanClientMonthPaid } from '../paymentReconciliation.js';
 import {
   getElSalvadorDateKey,
   isNewDateWithinCurrentManagementMonth,
+  isValidFutureRescheduleDate,
 } from '../managementDates.js';
 
 type Country = 'SV' | 'GT';
@@ -224,18 +224,14 @@ export default async function handler(req: any, res: any) {
       values.estado === 'Reprogramado'
       && (
         !rescheduleDate
-        || !isNewDateWithinCurrentManagementMonth(
-          scheduledForDate,
-          rescheduleDate,
-          todayKey,
-          oldRescheduleDate,
-        )
+        || (rescheduleDate !== oldRescheduleDate
+          && !isValidFutureRescheduleDate(rescheduleDate, todayKey))
       )
     ) {
       throw new ApiAuthError(
-        'La reprogramación debe quedar dentro del mes actual y en una fecha no vencida.',
+        'La reprogramación debe tener una fecha válida que no haya vencido.',
         422,
-        'RESCHEDULE_OUTSIDE_MANAGEMENT_MONTH',
+        'INVALID_RESCHEDULE_DATE',
       );
     }
 
@@ -333,34 +329,30 @@ export default async function handler(req: any, res: any) {
       const paymentDate = validDate(values.paymentDate);
       const payer = text(values.paymentMadeBy, 120);
       const evidencePath = text(values.paymentEvidencePath, 500);
+      const paymentAmount = Number(values.paymentAmount ?? values.paymentSanMonthAmount);
       const month = text(values.periodMonth, 7);
       const alreadyPaid = String(existing.acuerdo || '') === 'Pago realizado';
       const ownerPrefix = `${country}/${clientCode}/${existing.agente_id}/`;
       if (
         !paymentDate
         || payer.length < 2
+        || !Number.isFinite(paymentAmount)
+        || paymentAmount <= 0
+        || paymentAmount > 999999999999.99
+        || Math.abs(Math.round(paymentAmount * 100) - paymentAmount * 100) >= 0.0000001
         || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
         || (!alreadyPaid && month !== getCurrentMonthKey())
         || !evidencePath.startsWith(ownerPrefix)
         || evidencePath.split('/').length !== 4
       ) {
-        throw new ApiAuthError('Para marcar el pago adjunta un comprobante y completa fecha, persona y mes actual.', 422, 'PAYMENT_DETAILS_REQUIRED');
+        throw new ApiAuthError('Para marcar el pago completa el monto, fecha, persona y mes, y adjunta el comprobante.', 422, 'PAYMENT_DETAILS_REQUIRED');
       }
       if (!(await receiptExists(context, evidencePath))) {
         throw new ApiAuthError('El comprobante no está disponible en el servidor. Vuelve a adjuntarlo antes de guardar.', 422, 'RECEIPT_NOT_UPLOADED');
       }
-      if (!alreadyPaid) {
-        const sanVerification = await verifySanClientMonthPaid(country, clientCode, month);
-        if (!sanVerification.verified) {
-          throw new ApiAuthError(
-            'SAN no confirma que el saldo del mes actual esté pagado. Actualiza el cliente y vuelve a verificar antes de marcarlo.',
-            409,
-            'SAN_MONTH_NOT_PAID',
-          );
-        }
-        values.paymentSanVerifiedAt = new Date().toISOString();
-        values.paymentSanMonthAmount = sanVerification.amount;
-      }
+      values.paymentAmount = paymentAmount;
+      values.paymentSanMonthAmount = paymentAmount;
+      delete values.paymentSanVerifiedAt;
       values.paymentOutcome = 'payment_received';
     } else {
       delete values.paymentOutcome;
@@ -370,6 +362,7 @@ export default async function handler(req: any, res: any) {
       delete values.paymentEvidenceName;
       delete values.paymentEvidenceMime;
       delete values.paymentEvidenceSize;
+      delete values.paymentAmount;
       delete values.paymentSanVerifiedAt;
       delete values.paymentSanMonthAmount;
     }

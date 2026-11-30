@@ -116,6 +116,13 @@ function getInitialSelectedDateParts(dateKey?: string) {
   return getElSalvadorDateParts();
 }
 
+function getPreviousMonthKey(monthKey: string): string {
+  const [year, month] = monthKey.split('-').map(Number);
+  const previousYear = month === 1 ? year - 1 : year;
+  const previousMonth = month === 1 ? 12 : month - 1;
+  return `${previousYear}-${String(previousMonth).padStart(2, '0')}`;
+}
+
 type MonthlyManagementSummary = {
   id: string;
   clientCode: string;
@@ -187,6 +194,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [isExportMenuOpen, setIsExportMenuOpen] = useState<boolean>(false);
   const [monthlyAssignedClientCodes, setMonthlyAssignedClientCodes] = useState<string[]>([]);
   const [monthlyResolvedCodes, setMonthlyResolvedCodes] = useState<string[]>([]);
+  const [previousMonthPaidCodes, setPreviousMonthPaidCodes] = useState<string[]>([]);
   const [monthlyAgendaEligibleCodes, setMonthlyAgendaEligibleCodes] = useState<string[]>([]);
   const [monthlyAgendaMoraByCode, setMonthlyAgendaMoraByCode] = useState<Record<string, number>>({});
   const [agendaEligibilityStats, setAgendaEligibilityStats] = useState<{
@@ -413,13 +421,28 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             .filter((state: any) => state.pais === currentCountry && state.mes_periodo === selectedMonthKey)
             .map((state: any) => String(state.codigo_cliente)),
         );
+        const paidCodes = Array.isArray(payload.previousMonthPaidCodes)
+          ? payload.previousMonthPaidCodes
+              .map((code: unknown) => String(code || '').trim().toUpperCase())
+              .filter(Boolean)
+          : [];
+        setPreviousMonthPaidCodes(selectedMonthKey >= currentMonthKey ? paidCodes : []);
         setMonthlyManagedSummaries(
-          payload.managed.filter((record: any) =>
-                record.country === currentCountry
-                && String(record.scheduledForDate || '').slice(0, 7) === selectedMonthKey
-                && record.id
-                && record.clientCode
-              ) as MonthlyManagementSummary[]
+          payload.managed.filter((record: any) => {
+            const rescheduleDate = String(record.dynamicValues?.rescheduleDate || record.dynamicValues?.scheduledDate || '').slice(0, 10);
+            const isRescheduledIntoSelectedMonth = record.status === 'Reprogramado'
+              && rescheduleDate.slice(0, 7) === selectedMonthKey;
+            const isPaidInPreviousMonth = record.outcome === 'payment_received'
+              && String(record.dynamicValues?.periodMonth || '').slice(0, 7) === getPreviousMonthKey(selectedMonthKey);
+            return record.country === currentCountry
+              && (
+                String(record.scheduledForDate || '').slice(0, 7) === selectedMonthKey
+                || isRescheduledIntoSelectedMonth
+                || isPaidInPreviousMonth
+              )
+              && record.id
+              && record.clientCode;
+          }) as MonthlyManagementSummary[]
         );
         const blocks = payload.generalPortfolioManagementBlocks;
         const blocksVerified = payload.generalPortfolioManagementBlocksVerified === true
@@ -460,6 +483,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           setMonthlyStateLoadedForPeriod('');
           setMonthlyAssignedClientCodes([]);
           setMonthlyResolvedCodes([]);
+          setPreviousMonthPaidCodes([]);
           setMonthlyAgendaEligibleCodes([]);
           setMonthlyAgendaHistoricalEligibleCodes([]);
           setMonthlyAgendaMoraByCode({});
@@ -623,6 +647,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     clientCode: record.clientCode,
     agreement: record.agreement,
     paymentOutcome: String(record.dynamicValues?.paymentOutcome || ''),
+    periodMonth: String(record.dynamicValues?.periodMonth || '').slice(0, 7),
     assignedDate: String(record.dynamicValues?.scheduledForDate || record.scheduledForDate || '').slice(0, 10)
       || getRecordDateKey(record)
       || '',
@@ -645,7 +670,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       || recordScheduledDate.slice(0, 7)
       || getRecordDateKey(record)?.slice(0, 7)
       || '';
-    if (recordMonth !== selectedMonthKey) return [];
+    const rescheduleDate = String(record.dynamicValues?.rescheduleDate || record.dynamicValues?.scheduledDate || '').slice(0, 10);
+    const isRescheduledIntoSelectedMonth = record.status === 'Reprogramado'
+      && rescheduleDate.slice(0, 7) === selectedMonthKey;
+    const isPaidInPreviousMonth = String(record.dynamicValues?.paymentOutcome || '') === 'payment_received'
+      && periodMonth === getPreviousMonthKey(selectedMonthKey);
+    if (recordMonth !== selectedMonthKey && !isRescheduledIntoSelectedMonth && !isPaidInPreviousMonth) return [];
     const assignedDate = dynamicScheduledDate || recordScheduledDate || createdDate;
     return [{
     clientCode: record.clientCode,
@@ -655,7 +685,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     deadlineDate: String(record.deadlineDate || record.dynamicValues?.deadlineDate || ''),
     promiseVerificationStatus: String(record.dynamicValues?.promiseVerificationStatus || ''),
     promiseVerifiedAt: String(record.dynamicValues?.promiseVerifiedAt || ''),
-    rescheduleDate: String(record.dynamicValues?.rescheduleDate || record.dynamicValues?.scheduledDate || ''),
+    rescheduleDate,
+    periodMonth,
     callRoundLabel: record.callRoundLabel,
     status: record.status,
     timestamp: record.timestamp,
@@ -684,10 +715,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     if (!existing || recordTimestamp >= existingTimestamp) latestManagementByClient.set(key, record);
   });
   const resolvedClientCodesThisMonth = useMemo(() => buildFutureAgendaUnavailableCodes(
-    monthlyResolvedCodes,
+    [...monthlyResolvedCodes, ...previousMonthPaidCodes],
     agendaManagementRecords,
     selectedMonthKey,
-  ), [agendaManagementRecords, selectedMonthKey, monthlyResolvedCodes]);
+  ), [agendaManagementRecords, selectedMonthKey, monthlyResolvedCodes, previousMonthPaidCodes]);
   const completedDailySlotKeys = useMemo(() => {
     const keys = new Set<string>();
     agentAuditRecords.forEach((record) => {

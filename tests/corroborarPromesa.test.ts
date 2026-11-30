@@ -188,11 +188,13 @@ test('does not mark a promise unpaid when only the current invoice is still befo
   const originalSanApiKey = process.env.SAN_API_KEY;
   const today = dateKey(new Date());
   const month = today.slice(0, 7);
-  const [year, monthNumber] = month.split('-').map(Number);
   const promiseDate = new Date(Date.parse(`${today}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const futureInvoiceDueDate = new Date(
+    Date.parse(`${today}T12:00:00Z`) + 86400000,
+  ).toISOString().slice(0, 10);
   const { fakeFetch, requests } = makeFetch(promiseDate, [{
     fechaEmision: `${month}-01`,
-    fechavence: `${month}-30`,
+    fechavence: futureInvoiceDueDate,
     estado: 'PENDIENTE',
     valordoc: '150.00',
   }]);
