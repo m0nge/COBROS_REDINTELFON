@@ -17,16 +17,17 @@ function prepared(sourceId: string, clientCode = 'CL001', clientId = 'client-1')
     createdAt: '2026-11-04T15:00:00.000Z',
     channel: 'Llamada',
     agreement: 'Promesa de Pago',
-    sanInput: {
+    makeInput: {
       clientCode,
       clientName: 'Cliente de prueba',
       country: 'SV',
-      agentName: 'Agente de prueba',
+      username: 'agente@example.invalid',
       timestamp: '2026-11-04T15:00:00.000Z',
-      agreement: 'Promesa de Pago',
-      contactSuccess: 'Sí',
-      deadlineDate: '2026-11-20',
-      committedAmount: 100,
+      tipificationCode: '200',
+      managed: 'S',
+      comment: 'Promesa de pago.',
+      promiseDate: '2026-11-20',
+      promiseAmount: 100,
     },
     row: {
       agente_id: 'agent-1',

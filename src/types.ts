@@ -61,6 +61,7 @@ export interface Client {
   department?: string;
   municipality?: string;
   email?: string;
+  email2?: string;
   classification?: string; // 'PERSONA JURIDICA', 'GOBIERNO', etc.
   salesManager?: string;
   managerEmail?: string;

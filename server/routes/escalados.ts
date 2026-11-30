@@ -7,6 +7,8 @@ import {
   respondAuthError,
   supabaseRestRequest,
 } from '../supabaseAuth.js';
+import { isKnownTelegestionTipification, isPromiseTipificationCode } from '../../shared/telegestion.js';
+import { sendMakeTelegestion } from '../makeTelegestion.js';
 
 type Country = 'SV' | 'GT';
 
@@ -46,7 +48,7 @@ function elSalvadorDateKey(date = new Date()): string {
 
 async function loadClient(country: Country, clientCode: string, context: any) {
   const params = new URLSearchParams({
-    select: 'id,codigo,nombre,total_deuda,dias_mora',
+    select: 'id,codigo,nombre,total_deuda,dias_mora,correo,phone1,phone2,celular',
     pais: `eq.${country}`,
     codigo: `eq.${clientCode}`,
     limit: '1',
@@ -285,6 +287,13 @@ async function manageClassicEscalation(context: any, country: Country, body: Rec
   const dynamicValues = record.dynamicValues && typeof record.dynamicValues === 'object'
     ? record.dynamicValues as Record<string, unknown>
     : {};
+  const tipificationCode = text(dynamicValues.sanTipificationCode);
+  if (tipificationCode && !isKnownTelegestionTipification(tipificationCode)) {
+    throw new ApiAuthError('La tipificación SAN no es válida.', 422, 'INVALID_TIPIFICATION');
+  }
+  if (tipificationCode && isPromiseTipificationCode(tipificationCode) !== isPromise) {
+    throw new ApiAuthError('La tipificación no coincide con el resultado de la gestión.', 422, 'TIPIFICATION_RESULT_MISMATCH');
+  }
   const today = elSalvadorDateKey();
   const managementId = text(record.id) || `escalado-${text(escalation.id)}-${Date.now()}`;
   const { body: inserted } = await supabaseRestRequest('bitacora_gestiones', {
@@ -324,7 +333,28 @@ async function manageClassicEscalation(context: any, country: Country, body: Rec
     body: JSON.stringify({ estado: isPromise ? 'Promesa pendiente' : 'En gestión' }),
   }, context);
 
-  return { management: Array.isArray(inserted) ? inserted[0] : null };
+  const makeSync = tipificationCode
+    ? await sendMakeTelegestion({
+        clientCode,
+        clientName: text(client.nombre),
+        country,
+        username: context.agent.email || context.agent.nombre,
+        timestamp: text(record.timestamp) || new Date().toISOString(),
+        tipificationCode,
+        managed: contact === 'Si' ? 'S' : 'N',
+        comment: text(record.observations),
+        promiseDate: isPromise ? promiseDate : undefined,
+        promiseTime: text(dynamicValues.promiseTime),
+        promiseAmount: isPromise ? amount : 0,
+        rescheduleDate: text(dynamicValues.rescheduleDate) || undefined,
+        email1: text(dynamicValues.correo1) || text(client.correo) || null,
+        email2: text(dynamicValues.correo2) || null,
+        contactPhone: text(record.contactPhone) || text(dynamicValues.contactPhone)
+          || text(client.celular) || text(client.phone1) || text(client.phone2) || null,
+      })
+    : { status: 'skipped' as const, reason: 'not_eligible' as const };
+
+  return { management: Array.isArray(inserted) ? inserted[0] : null, makeSync };
 }
 
 async function closeEscalation(context: any, country: Country, body: Record<string, unknown>) {

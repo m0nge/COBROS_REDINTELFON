@@ -7,7 +7,8 @@ import {
   supabaseRestRequest,
 } from '../supabaseAuth.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
-import { sendSanTelemanagement } from '../sanTelemanagement.js';
+import { isPaidTipificationCode } from '../../shared/telegestion.js';
+import { sendMakeTelegestion } from '../makeTelegestion.js';
 import {
   getPbxUsernameFromEmail,
   isPbxDateKeyAllowed,
@@ -169,6 +170,10 @@ export default async function handler(req: any, res: any) {
       && !Array.isArray(body.valores_dinamicos)
       ? body.valores_dinamicos as Record<string, any>
       : {};
+    const tipificationCode = text(submittedValues.sanTipificationCode, 10);
+    if (!isPaidTipificationCode(tipificationCode)) {
+      return res.status(422).json({ success: false, error: 'INVALID_PAYMENT_TIPIFICATION' });
+    }
     let verifiedPbxCall: Awaited<ReturnType<typeof verifyPbxCall>> = null;
     let verifiedPbxDate = '';
     let pbxCallOmitted = false;
@@ -365,21 +370,21 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const sanSync = await sendSanTelemanagement({
+    const makeSync = await sendMakeTelegestion({
       clientCode,
       clientName: String(clientRows[0].nombre || ''),
       country,
-      agentName: context.agent.nombre,
+      username: context.agent.email || context.agent.nombre,
       timestamp: new Date().toISOString(),
-      agreement: 'Pago realizado',
-      contactSuccess: 'Sí',
-      channel,
-      recoveredAmount: paymentAmount,
-      contactPhone: text(scheduledValues.contactPhone)
+      tipificationCode,
+      managed: 'S',
+      comment: notes,
+      paymentDate,
+      paymentAmount,
+      email1: text(scheduledValues.correo1, 320) || text(clientRows[0].correo, 320) || null,
+      email2: text(scheduledValues.correo2, 320) || null,
+      contactPhone: text(scheduledValues.contactPhone, 80)
         || String(clientRows[0].celular || clientRows[0].phone1 || clientRows[0].phone2 || ''),
-      contactEmail: text(scheduledValues.contactEmail) || String(clientRows[0].correo || ''),
-      observations: notes,
-      dynamicValues: values,
     });
 
     return res.status(200).json({
@@ -391,7 +396,7 @@ export default async function handler(req: any, res: any) {
       mes: month,
       monto_recuperado: paymentAmount,
       pbxCallOmitted,
-      sanSync,
+      makeSync,
     });
   } catch (error) {
     return respondAuthError(res, error);

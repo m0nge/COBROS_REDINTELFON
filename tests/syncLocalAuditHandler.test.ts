@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import syncLocalAuditHandler from '../server/routes/syncLocalAudit.ts';
 
-async function runSync(source: 'live' | 'general-portfolio', existingRows: Array<Record<string, unknown>> = []) {
+async function runSync(
+  source: 'live' | 'general-portfolio',
+  existingRows: Array<Record<string, unknown>> = [],
+  webhookStatus = 200,
+) {
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
   const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const originalSanTelemanagementKey = process.env.SAN_TELEGESTION_API_KEY;
+  const originalMakeWebhookUrl = process.env.MAKE_TELEGESTION_WEBHOOK_URL;
   const today = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/El_Salvador',
     year: 'numeric',
@@ -20,11 +24,11 @@ async function runSync(source: 'live' | 'general-portfolio', existingRows: Array
   const promiseDate = nextDayKey.slice(0, 7) === today.slice(0, 7) ? nextDayKey : today;
   const requests: Array<{ method: string; url: string }> = [];
   let insertedRows: Array<Record<string, any>> = [];
-  const sanBodies: Array<Record<string, unknown>> = [];
+  const makeBodies: Array<Record<string, unknown>> = [];
 
   process.env.SUPABASE_URL = 'https://supabase.example.invalid';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'unit-test-only';
-  process.env.SAN_TELEGESTION_API_KEY = 'unit-test-only';
+  process.env.MAKE_TELEGESTION_WEBHOOK_URL = 'https://make.example.invalid/hooks/telegestion';
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = String(init?.method || 'GET').toUpperCase();
@@ -33,9 +37,9 @@ async function runSync(source: 'live' | 'general-portfolio', existingRows: Array
     if (url.hostname === 'sapapi.red.com.sv') {
       return Response.json([{ Codigo: 'CL001', codigocobros: 'AGENT' }]);
     }
-    if (url.hostname === 'san.red.com.sv' && url.pathname === '/API/InsertarTelegestion') {
-      sanBodies.push(JSON.parse(String(init?.body || '{}')));
-      return new Response('OK', { status: 200 });
+    if (url.hostname === 'make.example.invalid') {
+      makeBodies.push(JSON.parse(String(init?.body || '{}')));
+      return new Response('OK', { status: webhookStatus });
     }
     if (url.pathname.endsWith('/auth/v1/user')) {
       return Response.json({ id: 'auth-user-1', email: 'agent@example.invalid' });
@@ -119,20 +123,25 @@ async function runSync(source: 'live' | 'general-portfolio', existingRows: Array
             scheduledForDate: today,
             contactChannel: 'WhatsApp',
             promiseTime: '10:00',
+            sanTipificationCode: '200',
+            gestionado: 'S',
+            correo1: 'client@example.invalid',
+            correo2: null,
+            contactPhone: '70000000',
           },
         }],
       },
     }, response);
 
-    return { response, insertedRows, sanBodies, requests, today };
+    return { response, insertedRows, makeBodies, requests, today };
   } finally {
     globalThis.fetch = originalFetch;
     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
     else process.env.SUPABASE_URL = originalSupabaseUrl;
     if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
-    if (originalSanTelemanagementKey === undefined) delete process.env.SAN_TELEGESTION_API_KEY;
-    else process.env.SAN_TELEGESTION_API_KEY = originalSanTelemanagementKey;
+    if (originalMakeWebhookUrl === undefined) delete process.env.MAKE_TELEGESTION_WEBHOOK_URL;
+    else process.env.MAKE_TELEGESTION_WEBHOOK_URL = originalMakeWebhookUrl;
   }
 }
 
@@ -163,17 +172,19 @@ function existingManagement(overrides: Record<string, unknown> = {}) {
 }
 
 test('persists a live management using only columns in the documented schema', async () => {
-  const { response, insertedRows, sanBodies, requests, today } = await runSync('live');
+  const { response, insertedRows, makeBodies, requests, today } = await runSync('live');
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body?.success, true);
   assert.equal(response.body?.importedCount, 1);
-  assert.equal(response.body?.sanSync?.status, 'saved');
+  assert.equal(response.body?.makeSync?.status, 'saved');
   assert.equal(insertedRows.length, 1);
-  assert.equal(sanBodies.length, 1);
-  assert.equal(sanBodies[0].Codigo_Cliente, 'CL001');
-  assert.equal(sanBodies[0].Tipo_Gestion, 200);
-  assert.equal(sanBodies[0].Gestionado, 'S');
+  assert.equal(makeBodies.length, 1);
+  assert.equal(makeBodies[0].codigo_cliente, 'CL001');
+  assert.equal(makeBodies[0].tipo_gestion, '200');
+  assert.equal(makeBodies[0].gestionado, 'S');
+  assert.equal(makeBodies[0].monto_promesa, '125');
+  assert.equal(makeBodies[0].monto_recuperado, '125');
   assert.equal(insertedRows[0].fecha_agendada, undefined);
   assert.equal(insertedRows[0].valores_dinamicos.scheduledForDate, today);
   assert.equal(requests.some((request) => request.url.includes('fecha_agendada')), false);
@@ -185,12 +196,24 @@ test('persists a live management using only columns in the documented schema', a
   );
   assert.ok(
     requests.findIndex((request) => request.url.includes('/rest/v1/bitacora_gestiones'))
-    < requests.findIndex((request) => request.url.includes('/API/InsertarTelegestion')),
+    < requests.findIndex((request) => request.url.includes('make.example.invalid')),
   );
 });
 
+test('keeps a live management in the database when Make rejects the webhook', async () => {
+  const { response, insertedRows, makeBodies } = await runSync('live', [], 503);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.success, true);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(response.body?.makeSync?.status, 'failed');
+  assert.equal(response.body?.makeSync?.httpStatus, 503);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(makeBodies.length, 1);
+});
+
 test('allows a general portfolio management after a same-day non-blocking management', async () => {
-  const { response, insertedRows, sanBodies } = await runSync(
+  const { response, insertedRows, makeBodies } = await runSync(
     'general-portfolio',
     [existingManagement()],
   );
@@ -198,7 +221,7 @@ test('allows a general portfolio management after a same-day non-blocking manage
   assert.equal(response.statusCode, 200);
   assert.equal(response.body?.importedCount, 1);
   assert.equal(insertedRows.length, 1);
-  assert.equal(sanBodies.length, 1);
+  assert.equal(makeBodies.length, 1);
 });
 
 test('blocks a general portfolio management while a promise is current', async () => {
@@ -213,19 +236,19 @@ test('blocks a general portfolio management while a promise is current', async (
     }).format(new Date()),
     monto_comprometido: 100,
   });
-  const { response, insertedRows, sanBodies } = await runSync('general-portfolio', [existing]);
+  const { response, insertedRows, makeBodies } = await runSync('general-portfolio', [existing]);
 
   assert.equal(response.statusCode, 409);
   assert.equal(response.body?.error, 'MANAGEMENT_BLOCKED_BY_FOLLOW_UP');
   assert.equal(insertedRows.length, 0);
-  assert.equal(sanBodies.length, 0);
+  assert.equal(makeBodies.length, 0);
 });
 
 test('keeps the daily duplicate guard for normal agenda managements', async () => {
-  const { response, insertedRows, sanBodies } = await runSync('live', [existingManagement()]);
+  const { response, insertedRows, makeBodies } = await runSync('live', [existingManagement()]);
 
   assert.equal(response.statusCode, 409);
   assert.equal(response.body?.error, 'CLIENT_ALREADY_MANAGED_FOR_DATE');
   assert.equal(insertedRows.length, 0);
-  assert.equal(sanBodies.length, 0);
+  assert.equal(makeBodies.length, 0);
 });

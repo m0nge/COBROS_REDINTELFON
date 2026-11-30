@@ -57,6 +57,11 @@ import { resolveContactAutofill } from '../utils/contactAutofill';
 import { sanitizeTelephoneNumber } from '../utils/phone';
 import { requiresPbxCallSelection } from '../utils/pbxManagement';
 import { normalizeToBusinessDay } from '../utils/moraLogic';
+import {
+  isPaidTipificationCode,
+  isPromiseTipificationCode,
+  TELEGESTION_TIPIFICATIONS,
+} from '../../shared/telegestion';
 
 interface GestionModalProps {
   client: Client;
@@ -67,9 +72,9 @@ interface GestionModalProps {
     clientId: string,
     updatedRecord: Partial<Client>,
     auditRecord?: GestionAuditRecord,
-    sanSyncStatus?: 'saved' | 'failed' | 'skipped',
+    makeSyncStatus?: 'saved' | 'failed' | 'skipped',
   ) => void;
-  onSaveEscalatedManagement?: (record: GestionAuditRecord) => Promise<void>;
+  onSaveEscalatedManagement?: (record: GestionAuditRecord) => Promise<'saved' | 'failed' | 'skipped'>;
   hidePaymentOptions?: boolean;
   existingRecord?: GestionAuditRecord;
   onUpdateClientData?: (clientCode: string, updates: Partial<Client>) => void;
@@ -368,6 +373,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           : ''
   );
   const [agreement, setAgreement] = useState<string>(initialAgreement);
+  const [tipificationCode, setTipificationCode] = useState(
+    String(existingValues.sanTipificationCode || '')
+  );
   const [isPaymentOutcome, setIsPaymentOutcome] = useState(
     !hidePaymentOptions && (initialAgreement === 'Pago realizado' || existingValues.paymentOutcome === 'payment_received')
   );
@@ -1095,6 +1103,31 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     }
   };
 
+  const handleTipificationChange = (code: string) => {
+    if (hidePaymentOptions && isPaidTipificationCode(code)) return;
+    setTipificationCode(code);
+    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code }));
+    if (isPromiseTipificationCode(code)) {
+      setIsPaymentOutcome(false);
+      setSuccessfulContact('Sí');
+      setAgreement(code === '214' ? 'Negociación de Cuotas' : 'Promesa de Pago');
+      setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'S' }));
+      return;
+    }
+    if (isPaidTipificationCode(code)) {
+      setIsPaymentOutcome(true);
+      setSuccessfulContact('Sí');
+      setAgreement('Pago realizado');
+      setPaymentDate(getElSalvadorDateKey());
+      setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'S' }));
+      return;
+    }
+    setIsPaymentOutcome(false);
+    setSuccessfulContact('No');
+    setAgreement('Sin Acuerdo');
+    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'N' }));
+  };
+
   const missingRequiredDynamicField = activeFields.find((field) => {
     if (!field || !field.isRequired || field.isActive === false) return false;
     const value = resolveFieldValue(field);
@@ -1107,12 +1140,23 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     return value === undefined || value === null || value === '';
   });
 
-  const isPromiseAgreement = agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas';
+  const isUnifiedFlow = !existingRecord;
+  const isPromiseTipification = isUnifiedFlow && isPromiseTipificationCode(tipificationCode);
+  const isPaidTipification = isUnifiedFlow && isPaidTipificationCode(tipificationCode);
+  const isRescheduleTipification = isUnifiedFlow
+    && Boolean(tipificationCode)
+    && !isPromiseTipification
+    && !isPaidTipification;
+  const isPromiseAgreement = isUnifiedFlow
+    ? isPromiseTipification
+    : agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas';
   const savedManagementChannel = managementType === 'Script Mensaje' ? 'WhatsApp' : managementType;
   const usesEmailForContact = savedManagementChannel === 'Email';
   const workflowStatus = isPaymentOutcome
     ? 'Resuelto'
-    : successfulContact === 'Sí' ? 'Contactado' : 'Reprogramado';
+    : isUnifiedFlow
+      ? isPromiseTipification ? 'Contactado' : 'Reprogramado'
+      : successfulContact === 'Sí' ? 'Contactado' : 'Reprogramado';
   const parseMoneyAmount = (value: string) => {
     let normalized = String(value || '').trim().replace(/[^\d,.-]/g, '');
     const comma = normalized.lastIndexOf(',');
@@ -1162,24 +1206,26 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       return letters < 6 || phoneDigits.length < 8 || !emailIsValid || contact.cargo.trim().length > 120;
     });
     const phoneForContact = savedManagementChannel === 'WhatsApp'
-      ? contactPhone.trim() || targetWhatsAppPhone.trim()
-      : contactPhone.trim();
+      ? contactPhone.trim() || targetWhatsAppPhone.trim() || client.phone1 || client.phone2 || client.celular || client.telefono || ''
+      : contactPhone.trim() || client.phone1 || client.phone2 || client.celular || client.telefono || '';
     const phoneDigits = phoneForContact.replace(/\D/g, '');
     const emailIsValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail.trim());
-    const contactIsValid = usesEmailForContact ? emailIsValid : phoneDigits.length >= 8;
+    const contactIsValid = isUnifiedFlow
+      ? phoneDigits.length >= 8
+      : usesEmailForContact ? emailIsValid : phoneDigits.length >= 8;
     const contactNameLetters = contactName.trim().replace(/[^a-záéíóúüñ]/gi, '').length;
     const amount = parseMoneyAmount(committedAmount);
     const contactMethodDetails = usesEmailForContact
-      ? `por correo electrónico (${contactEmail.trim() || '[correo]'})`
+      ? `por correo electrónico (${contactEmail.trim() || client.email || '[correo]'})`
       : savedManagementChannel === 'WhatsApp'
         ? `por WhatsApp al teléfono ${phoneForContact || '[número]'}`
         : `al teléfono ${phoneForContact || client.phone1 || client.celular || '[número]'}`;
     const agreementDetails = isPaymentOutcome
       ? `Pago reportado por ${paymentMadeBy.trim() || '[persona que realizó el pago]'} el ${paymentDate || '[fecha de pago]'} por ${client.country === 'GT' ? 'Q' : '$'}${paymentAmount || '[monto]'}. Comprobante adjunto.`
-      : successfulContact === 'Sí'
+      : successfulContact === 'Sí' && isPromiseAgreement
       ? [
           `Se contactó a ${client.name}.`,
-          `Canal: ${savedManagementChannel}. Se habló con ${contactName.trim() || client.contactPerson || '[nombre de contacto]'} ${contactMethodDetails}.`,
+          `Canal: ${savedManagementChannel}. Se habló con ${contactName.trim() || client.contactPerson || client.name} ${contactMethodDetails}.`,
           `Prometió pagar ${client.country === 'GT' ? 'Q' : '$'}${committedAmount || '[monto]'} el ${deadlineDate || '[fecha]'}${promiseTime ? ` a las ${promiseTime}` : ''}.`,
         ].join(' ')
       : '';
@@ -1187,7 +1233,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     const rescheduleDateIsValid = rescheduleDate === existingRescheduleDate
       ? Boolean(rescheduleDate)
       : isValidFutureRescheduleDate(rescheduleDate, todayKey);
-    const mandatoryValid = Boolean(managementType && successfulContact);
+    const mandatoryValid = Boolean(managementType && successfulContact && (!isUnifiedFlow || tipificationCode));
     const existingReceiptType = String(existingValues.paymentEvidenceMime || '');
     const existingReceiptSize = Number(existingValues.paymentEvidenceSize);
     const existingReceiptValid = Boolean(
@@ -1220,26 +1266,34 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         && paymentMadeBy.trim().length >= 2
         && receiptTypeValid
         && receiptSizeValid
-      : successfulContact === 'Sí'
-      ? isPromiseAgreement && (
-          contactNameLetters > 5 &&
-          contactIsValid &&
-          isPromiseDateValid &&
-          Number.isFinite(amount) &&
-          amount > 0
-        )
-      : successfulContact === 'No'
-        ? rescheduleDateIsValid
-        : false;
+      : isUnifiedFlow
+        ? isPromiseTipification
+          ? contactIsValid
+            && isPromiseDateValid
+            && Number.isFinite(amount)
+            && amount > 0
+          : isRescheduleTipification && rescheduleDateIsValid
+        : successfulContact === 'Sí'
+          ? isPromiseAgreement && (
+              contactNameLetters > 5 &&
+              contactIsValid &&
+              isPromiseDateValid &&
+              Number.isFinite(amount) &&
+              amount > 0
+            )
+          : successfulContact === 'No'
+            ? rescheduleDateIsValid
+            : false;
     const reasons: string[] = [];
-    if (!mandatoryValid) reasons.push('Selecciona el resultado de la gestión.');
+    if (!mandatoryValid) reasons.push(isUnifiedFlow ? 'Selecciona una tipificación SAN.' : 'Selecciona el resultado de la gestión.');
     if (isPaymentOutcome && !paymentDateValid) reasons.push('Selecciona una fecha de pago válida, no futura.');
     if (isPaymentOutcome && !paymentAmountValid) reasons.push('Ingresa el monto pagado, mayor a cero y con máximo dos decimales.');
     if (isPaymentOutcome && paymentMadeBy.trim().length < 2) reasons.push('Indica quién realizó el pago.');
     if (isPaymentOutcome && !receiptTypeValid) reasons.push('Adjunta un comprobante en PDF, JPG, PNG, WEBP o GIF.');
     if (isPaymentOutcome && !receiptSizeValid) reasons.push('El comprobante no puede superar 50 MB.');
-    if (successfulContact === 'Sí' && !isPromiseAgreement && !isPaymentOutcome) reasons.push('Completa el formulario de promesa de pago.');
-    if (successfulContact === 'Sí' && isPromiseAgreement) {
+    if (!isUnifiedFlow && successfulContact === 'Sí' && !isPromiseAgreement && !isPaymentOutcome) reasons.push('Completa el formulario de promesa de pago.');
+    if (isUnifiedFlow && isPromiseTipification && phoneDigits.length < 8) reasons.push('El teléfono debe tener al menos 8 dígitos.');
+    if (!isUnifiedFlow && successfulContact === 'Sí' && isPromiseAgreement) {
       if (contactNameLetters <= 5) reasons.push('El nombre de contacto debe tener más de 5 letras.');
       if (usesEmailForContact && !emailIsValid) reasons.push('Ingresa un correo electrónico válido para el contacto.');
       if (!usesEmailForContact && phoneDigits.length < 8) reasons.push('El teléfono debe tener al menos 8 dígitos.');
@@ -1247,8 +1301,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       else if (!isPromiseDateValid) reasons.push('La fecha de promesa debe quedar dentro del mes actual y no puede estar vencida.');
       if (!Number.isFinite(amount) || amount <= 0) reasons.push('Ingresa un monto válido mayor a cero.');
     }
-    if (successfulContact === 'No' && !rescheduleDateIsValid) {
-      reasons.push('Selecciona una fecha futura válida para reprogramar.');
+    if ((isUnifiedFlow && isRescheduleTipification) || (!isUnifiedFlow && successfulContact === 'No')) {
+      if (!rescheduleDateIsValid) reasons.push('Selecciona una fecha futura válida para reprogramar.');
     }
     if (invalidContactIndex >= 0) {
       reasons.push(`Revisa el contacto nuevo ${invalidContactIndex + 1}: nombre de al menos 6 letras, teléfono de 8 dígitos, correo válido y cargo de máximo 120 caracteres.`);
@@ -1272,12 +1326,12 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       return;
     }
 
-    // No-contact outcomes need no semantic review; successful contact must receive a real API verdict.
+    // Promise classifications still receive the existing semantic review.
     setIsEvaluatingAI(true);
     let aiVerdictResult: AIEvaluationResult | null = null;
 
     try {
-    if (!existingRecord && successfulContact === 'Sí' && !isPaymentOutcome) {
+    if (!existingRecord && isPromiseTipification && successfulContact === 'Sí' && !isPaymentOutcome) {
         const res = await fetch('/api/evaluar-gestion', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1291,7 +1345,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             agreement,
             deadlineDate,
             promiseTime,
-            contactName,
+            contactName: contactName.trim() || client.contactPerson || client.name,
             contactPhone: usesEmailForContact ? '' : phoneForContact,
             contactEmail,
             contactChannel: savedManagementChannel,
@@ -1301,7 +1355,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             dynamicValues: {
               ...dynamicValues,
               agreementDetails,
-              contactName,
+              contactName: contactName.trim() || client.contactPerson || client.name,
               contactPhone: usesEmailForContact ? undefined : phoneForContact,
               contactEmail: usesEmailForContact ? contactEmail : undefined,
               contactChannel: savedManagementChannel,
@@ -1447,6 +1501,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       : undefined;
     const dynamicValuesWithoutSubmissionId = {
       ...dynamicValues,
+      sanTipificationCode: isUnifiedFlow ? tipificationCode : dynamicValues.sanTipificationCode,
+      gestionado: successfulContact === 'Sí' ? 'S' : 'N',
+      correo1: client.email || null,
+      correo2: client.email2 || null,
       tipo_gestion: savedManagementChannel,
       contactChannel: successfulContact === 'Sí' ? savedManagementChannel : undefined,
       scheduledForDate,
@@ -1456,11 +1514,15 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           : currentMonthKey
         : scheduledForDate.slice(0, 7),
       contactName: recordsPromise ? contactName.trim() : undefined,
-      contactPhone: recordsPromise && !usesEmailForContact ? phoneForContact : undefined,
+      contactPhone: isUnifiedFlow
+        ? phoneForContact || client.phone1 || client.phone2 || client.celular || undefined
+        : recordsPromise && !usesEmailForContact ? phoneForContact : undefined,
       contactEmail: recordsPromise && usesEmailForContact ? contactEmail.trim() : undefined,
       promiseTime: recordsPromise ? promiseTime || undefined : undefined,
       agreementDetails: finalAgreementDetails || undefined,
-      rescheduleDate: successfulContact === 'Sí' ? undefined : rescheduleDate,
+      rescheduleDate: isUnifiedFlow
+        ? isRescheduleTipification ? rescheduleDate : undefined
+        : successfulContact === 'Sí' ? undefined : rescheduleDate,
       paymentOutcome: isPaymentOutcome ? 'payment_received' : undefined,
       paymentDate: isPaymentOutcome ? paymentDate : undefined,
       paymentMadeBy: isPaymentOutcome ? paymentMadeBy.trim() : undefined,
@@ -1635,10 +1697,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
     // Record into Supabase database
     let pbxCallOmitted = false;
-    let sanSyncStatus: 'saved' | 'failed' | 'skipped' | undefined;
+    let makeSyncStatus: 'saved' | 'failed' | 'skipped' | undefined;
     try {
       if (onSaveEscalatedManagement) {
-        await onSaveEscalatedManagement(newAuditRecord);
+        makeSyncStatus = await onSaveEscalatedManagement(newAuditRecord);
       } else if (existingRecord) {
         const response = await authenticatedApiFetch('/api/cartera?action=editar-gestion', {
           method: 'POST',
@@ -1676,7 +1738,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             persona_pago: paymentMadeBy.trim(),
             monto_pagado: reportedPaymentAmount,
             tipo_gestion: savedManagementChannel,
-            observaciones: finalObservations,
+            observaciones: [finalAgreementDetails, finalObservations].filter(Boolean).join('\n\n'),
             fecha_agenda: scheduledForDate,
             valores_dinamicos: finalDynamicValues,
             comprobante: {
@@ -1691,7 +1753,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         if (!response.ok || !payload.success) {
           throw new Error(payload.message || 'No se pudo registrar el pago.');
         }
-        sanSyncStatus = payload.sanSync?.status;
+        makeSyncStatus = payload.makeSync?.status;
         pbxCallOmitted = payload.pbxCallOmitted === true;
       } else {
         const response = await authenticatedApiFetch('/api/cartera?action=sync-gestiones', {
@@ -1712,7 +1774,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         if (Number(payload.importedCount || 0) === 0 && Number(payload.alreadyPresentCount || 0) === 0) {
           throw new Error('El servidor no guardó esta gestión; el cliente sigue pendiente. Revisa que pertenezca a tu cartera y vuelve a intentarlo.');
         }
-        sanSyncStatus = payload.sanSync?.status;
+        makeSyncStatus = payload.makeSync?.status;
       }
     } catch (err) {
       if (paymentEvidencePath) {
@@ -1782,7 +1844,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         lastManagementDate: `${new Date().getDate()}/${new Date().toLocaleString('es', { month: 'short' })} - ${savedManagementChannel}`,
         lastManagementType: savedManagementChannel,
         managementHistory: updatedHistory,
-        ...(successfulContact === 'Sí' ? {
+        ...(workflowStatus !== 'Reprogramado' ? {
           scheduledDate: undefined,
           scheduledDay: undefined,
         } : {
@@ -1793,7 +1855,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         }),
       },
       agentFacingAuditRecord,
-      sanSyncStatus,
+      makeSyncStatus,
     );
   };
 
@@ -3044,10 +3106,52 @@ export const GestionModal: React.FC<GestionModalProps> = ({
               <span className="text-[11px] text-slate-400">Bitácora Oficial de Cobranza</span>
             </div>
 
+            {!existingRecord && (
+              <div className="space-y-2 rounded-xl border border-violet-700/40 bg-violet-950/15 p-4">
+                <label className="block text-xs font-semibold text-slate-200">
+                  Tipo de gestión / tipificación SAN <span className="text-red-400">*</span>
+                </label>
+                <select
+                  value={tipificationCode}
+                  onChange={(event) => handleTipificationChange(event.target.value)}
+                  className="w-full rounded-xl glass-input px-3 py-2.5 text-sm"
+                  aria-label="Tipo de gestión SAN"
+                >
+                  <option value="">Selecciona una tipificación</option>
+                  {TELEGESTION_TIPIFICATIONS.map(({ code, label }) => (
+                    <option key={code} value={code} disabled={hidePaymentOptions && isPaidTipificationCode(code)}>
+                      {code} — {label}
+                    </option>
+                  ))}
+                </select>
+                {tipificationCode && (
+                  <div className="grid grid-cols-1 gap-2 text-[11px] text-slate-300 sm:grid-cols-2">
+                    <div><span className="text-slate-500">Cliente:</span> {client.name} ({client.code})</div>
+                    <div><span className="text-slate-500">País:</span> {client.country}</div>
+                    <div><span className="text-slate-500">Correo 1:</span> {client.email || '—'}</div>
+                    <div><span className="text-slate-500">Correo 2:</span> {client.email2 || '—'}</div>
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="block text-slate-400">Número de contacto</span>
+                      <input
+                        type="tel"
+                        value={contactPhone || client.phone1 || client.phone2 || client.celular || ''}
+                        onChange={(event) => {
+                          contactPhoneManuallyEditedRef.current = true;
+                          setContactPhone(event.target.value);
+                        }}
+                        className="w-full rounded-lg glass-input px-3 py-2 font-mono text-xs"
+                        autoComplete="tel"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Select contact channel before entering promise contact details */}
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-slate-300">
-                Canal de Gestión / Contacto <span className="text-red-400">*</span>
+                Canal de contacto <span className="text-red-400">*</span>
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1.5 rounded-xl bg-slate-900/90 border border-slate-800">
                 <button
@@ -3472,6 +3576,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             )}
 
             <div className="space-y-4 border-t border-slate-800/80 pt-4">
+            {existingRecord ? (
+            <div className="space-y-4 border-t border-slate-800/80 pt-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-semibold text-slate-300">
                     Resultado de la gestión <span className="text-red-400">*</span>
@@ -3515,12 +3621,37 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                       Registra el monto que reportó el cliente y adjunta su comprobante.
                     </p>
                   )}
-                  {savedManagementChannel === 'WhatsApp' && successfulContact === 'Sí' && !isPaymentOutcome && (
+                  {!isUnifiedFlow && savedManagementChannel === 'WhatsApp' && successfulContact === 'Sí' && !isPaymentOutcome && (
                     <p className="mt-1 rounded-lg border border-emerald-800/60 bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-200">
                       Esta gestión se guardará como contacto exitoso por WhatsApp con el mismo formulario de promesa que una llamada.
                     </p>
                   )}
                 </div>
+            </div>
+            ) : (
+              <div className="space-y-2 border-t border-slate-800/80 pt-4">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Gestionado <span className="text-red-400">*</span>
+                </label>
+                <select
+                  value={successfulContact === 'Sí' ? 'S' : 'N'}
+                  disabled={isPromiseTipification || isPaidTipification}
+                  onChange={(event) => {
+                    const managed = event.target.value === 'S' ? 'Sí' : 'No';
+                    setSuccessfulContact(managed);
+                    setDynamicValues((previous) => ({ ...previous, gestionado: event.target.value }));
+                  }}
+                  className="w-full rounded-xl glass-input px-3 py-2.5 text-sm disabled:opacity-70"
+                  aria-label="Gestionado"
+                >
+                  <option value="S">Sí</option>
+                  <option value="N">No</option>
+                </select>
+                <p className="text-[10px] text-slate-500">
+                  Las promesas y pagos cumplidos se registran como gestionados; las demás tipificaciones permiten elegirlo.
+                </p>
+              </div>
+            )}
 
                 {isPaymentOutcome ? (
                   <div className="space-y-4">
@@ -3596,14 +3727,17 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                       />
                     </div>
                   </div>
-                ) : successfulContact === 'Sí' ? (
+                ) : (isUnifiedFlow ? isPromiseTipification : successfulContact === 'Sí') ? (
                   <div className="space-y-4">
                     {isPromiseAgreement && (
                       <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 p-4 space-y-3">
                         <p className="text-[11px] text-emerald-200">
-                          Para validar la promesa se necesitan persona de contacto, {usesEmailForContact ? 'correo electrónico' : 'teléfono'}, fecha y monto. La hora es opcional.
+                          {isUnifiedFlow
+                            ? 'Completa la fecha y el monto de la promesa; el número de contacto se toma de los datos del cliente.'
+                            : `Para validar la promesa se necesitan persona de contacto, ${usesEmailForContact ? 'correo electrónico' : 'teléfono'}, fecha y monto. La hora es opcional.`}
                         </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {!isUnifiedFlow && (
                           <div className="space-y-1">
                             <label className="text-[11px] font-semibold text-slate-300">Persona con quien habló *</label>
                             <input
@@ -3617,6 +3751,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                               autoComplete="name"
                             />
                           </div>
+                          )}
+                          {!isUnifiedFlow && (
                           <div className="space-y-1">
                             <label className="text-[11px] font-semibold text-slate-300">
                               {usesEmailForContact ? 'Correo electrónico de contacto *' : 'Teléfono de contacto *'}
@@ -3648,6 +3784,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                               />
                             )}
                           </div>
+                          )}
                           <div className="space-y-1">
                             <label className="text-[11px] font-semibold text-slate-300">Fecha de promesa *</label>
                             <DateInput
@@ -3696,6 +3833,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                       />
                     </div>
 
+                    {!isUnifiedFlow && (
                     <div className="rounded-xl border border-slate-700 bg-slate-900/50 p-3.5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <div>
@@ -3775,6 +3913,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                         </div>
                       ))}
                     </div>
+                    )}
                   </div>
                 ) : successfulContact ? (
                   <div className="rounded-xl border border-amber-700/40 bg-amber-950/20 p-4 space-y-3">
@@ -3790,7 +3929,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                         className="min-w-0 flex-1 px-3 py-2.5 text-sm rounded-xl glass-input font-mono"
                       />
                       <p className="text-[10px] text-slate-500">
-                        Si no hubo contacto, puedes reprogramar para cualquier fecha futura, incluso de otro mes. La gestión aparecerá en la agenda de la fecha elegida.
+                        Puedes reprogramar para una fecha futura, incluso de otro mes. La gestión aparecerá en la agenda de la fecha elegida.
                       </p>
                     </div>
                     <div className="space-y-1.5">
@@ -3808,7 +3947,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             </div>
 
             {/* Campos dinámicos disponibles solo en el flujo administrativo */}
-            {currentUser.role === 'admin' && activeFields.length > 0 && (
+            {existingRecord && currentUser.role === 'admin' && activeFields.length > 0 && (
             <div className="pt-2 border-t border-slate-800/80 space-y-3.5">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300">
