@@ -21,7 +21,8 @@ import {
   buildPromiseUnavailableCodes,
   calculateDailyAgendaProgress,
   filterAgendaClientsByInvoiceEligibility,
-  filterAgendaSlotsByPriorInvoice,
+  filterAgendaClientsByVerifiedOutstandingBalance,
+  filterAgendaSlotsByEligibleCodes,
   includeVerifiedOverduePromiseCandidates,
   keepEligibleAgendaFollowUps,
   preserveCompletedDailySlots,
@@ -465,7 +466,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             ? `Las gestiones sí se verificaron; no se pudo actualizar el estado mensual de pagos (${monthlyWarning}).`
             : '',
           agendaWarning
-            ? `No se pudo verificar la elegibilidad de facturas de meses anteriores (${agendaWarning}); no se agregarán candidatos nuevos hasta confirmar esos datos.`
+            ? `No se pudo verificar la mora de facturas anteriores (${agendaWarning}); la prioridad por mora se omite y solo se usarán saldos positivos verificados.`
             : '',
         ].filter(Boolean);
         setMonthlyStateError(stateErrors.join(' '));
@@ -750,20 +751,19 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   }, [agentAuditRecords, currentCountry, selectedMonthKey, currentMonthKey]);
   const operationalDaysInWeek = weekDateKeys
     .filter((dateKey) => dateKey.slice(0, 7) === selectedMonthKey)
-    .filter((dateKey) => Number(dateKey.slice(8, 10)) <= OPERATIONAL_DAYS_MAX)
     .filter((dateKey) => {
       const day = Number(dateKey.slice(8, 10));
       return isBusinessDayOfMonth(selectedYear, selectedMonth - 1, day);
     })
     .filter((dateKey) => selectedMonthKey !== currentMonthKey || dateKey <= todayKey)
     .length;
-  const dailyQuota = Math.min(clientsPerDay, totalAssigned);
+  const dailyQuota = clientsPerDay;
   const effectiveDailyGoal = dailyQuota;
   const targetDaysInSelectedMonth = operationalBusinessDays.filter((day) =>
     selectedMonthKey !== currentMonthKey || day <= todayProtectedDay
   ).length;
   const periodGoal = selectedPeriod === 'hoy'
-    ? (selectedDayOfMonth <= OPERATIONAL_DAYS_MAX ? effectiveDailyGoal : 0)
+    ? (isBusinessDayOfMonth(selectedYear, selectedMonth - 1, selectedDayOfMonth) ? effectiveDailyGoal : 0)
     : selectedPeriod === 'semana'
       ? effectiveDailyGoal * operationalDaysInWeek
       : effectiveDailyGoal * targetDaysInSelectedMonth;
@@ -818,15 +818,25 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
 
   const workloadSchedule = useMemo(() => {
-    // Build from the stable assignment order, then restrict current/future
-    // agenda views to server-eligible clients whose displayed mora is positive.
+    // Current/future dates require a fresh SAN-verified positive balance.
     const scheduleClients = prioritizedClients;
+    const isCurrentOrFutureMonth = selectedMonthKey >= currentMonthKey;
+    const outstandingBalanceClients = isCurrentOrFutureMonth
+      ? filterAgendaClientsByVerifiedOutstandingBalance(scheduleClients)
+      : scheduleClients;
+    const outstandingBalanceCodes = new Set(
+      outstandingBalanceClients.map((client) => client.code.trim().toUpperCase()),
+    );
     const agendaClients = filterAgendaClientsByInvoiceEligibility(
       prioritizedClients,
       monthlyAgendaEligibleCodes,
       monthlyAgendaMoraByCode,
       { selectedMonthKey, currentMonthKey },
+    ).filter((client) =>
+      !isCurrentOrFutureMonth
+      || outstandingBalanceCodes.has(client.code.trim().toUpperCase())
     );
+    const dailyEligibleClients = isCurrentOrFutureMonth ? outstandingBalanceClients : agendaClients;
     const noSuccessfulContactCodes = new Set(
       selectedMonthKey === currentMonthKey
         ? agendaClients
@@ -835,7 +845,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         : [],
     );
     const invoiceEligibleSet = new Set(
-      agendaClients.map((client) => client.code.trim().toUpperCase()),
+      dailyEligibleClients.map((client) => client.code.trim().toUpperCase()),
     );
     const schedule = buildWorkloadSchedule1To21(
       scheduleClients,
@@ -941,11 +951,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     Object.keys(schedule).forEach((dayKey) => {
       const day = Number(dayKey);
       const scheduledDateKey = toDateKey(selectedYear, selectedMonth, day);
-      schedule[day] = filterAgendaSlotsByPriorInvoice(
+      const eligibleCodes = scheduledDateKey < todayKey
+        ? monthlyAgendaHistoricalEligibleCodes
+        : isCurrentOrFutureMonth
+          ? outstandingBalanceCodes
+          : monthlyAgendaEligibleCodes;
+      schedule[day] = filterAgendaSlotsByEligibleCodes(
         schedule[day] || [],
-        scheduledDateKey < todayKey
-          ? monthlyAgendaHistoricalEligibleCodes
-          : monthlyAgendaEligibleCodes,
+        eligibleCodes,
         {
           selectedMonthKey,
           currentMonthKey,
@@ -955,7 +968,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
     // Keep explicit reschedules ahead of routine calls, moving lower-priority
     // calls into later open slots before filling remaining daily vacancies.
-    const dailyTarget = dailyQuota;
+    const dailyTarget = clientsPerDay;
     const priorityIndex = new Map(scheduleClients.map((client, index) => [client.code, index]));
     for (const day of operationalBusinessDays) {
       if (day <= protectedThroughDay) continue;
@@ -999,7 +1012,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const daySlots = schedule[day] ||= [];
       const scheduledCodes = new Set(daySlots.map((slot) => slot.client.code));
       while (daySlots.length < dailyTarget) {
-        const candidate = agendaClients
+        const candidate = dailyEligibleClients
           .filter((client) => !explicitlyScheduledCodes.has(client.code) && !scheduledCodes.has(client.code))
           .sort((left, right) =>
             (callCounts.get(left.code) || 0) - (callCounts.get(right.code) || 0)
@@ -1010,7 +1023,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         const round = (callCounts.get(candidate.code) || 0) + 1;
         const label = round === 1
           ? '1ª Llamada (Reposición de agenda)'
-          : `${round}ª Llamada (Seguimiento por mora)`;
+          : candidate.daysArrears > 0
+            ? `${round}ª Llamada (Seguimiento por mora)`
+            : `${round}ª Llamada (Saldo pendiente)`;
         daySlots.push({
           client: { ...candidate, scheduledDay: day, callRound: round, callRoundLabel: label },
           scheduledDay: day,
@@ -1095,9 +1110,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         const overdueUnpaidPromiseCodes = buildOverdueUnpaidPromiseCodes(allMonthsPromiseRecords, dateKey);
         const promiseUnavailableCodes = buildPromiseUnavailableCodes(agendaManagementRecords, dateKey);
         overdueUnpaidPromiseCodes.forEach((code) => promiseUnavailableCodes.delete(code));
-        const followUpCandidates = selectedMonthKey >= currentMonthKey && dateKey >= todayKey
+        const followUpCandidates = isCurrentOrFutureMonth && dateKey >= todayKey
           ? [
-            ...agendaClients,
+            ...dailyEligibleClients,
             ...includeVerifiedOverduePromiseCandidates(
               prioritizedClients,
               overdueUnpaidPromiseCodes,
@@ -1117,7 +1132,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             explicitDateByCode,
           },
         );
-        const dayCodes = [...followUpCodes, ...completedCodes];
+        const dayCodes = [
+          ...followUpCodes.filter((code) => !completedCodes.has(code))
+            .slice(0, Math.max(0, dailyTarget - completedCodes.size)),
+          ...completedCodes,
+        ];
         const daySlots: ScheduledCallSlot[] = [];
         dayCodes.forEach((code, index) => {
           const client = clientByCode.get(code);
@@ -1151,36 +1170,80 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             timeSlot: BUSINESS_HOURS_SLOTS[index % BUSINESS_HOURS_SLOTS.length],
           });
         });
+        if (isCurrentOrFutureMonth && dateKey >= todayKey && daySlots.length < dailyTarget) {
+          const occupiedCodes = new Set(
+            daySlots.map((slot) => slot.client.code.trim().toUpperCase()),
+          );
+          completedCodes.forEach((code) => occupiedCodes.add(code));
+          const refillCandidates = selectDailyAgendaRefillCandidates(dailyEligibleClients, {
+            target: dailyTarget,
+            dateKey,
+            currentCodes: occupiedCodes,
+            unavailableCodes: new Set([
+              ...resolvedClientCodesThisMonth,
+              ...promiseUnavailableCodes,
+              ...completedCodes,
+            ]),
+            completedDailySlotKeys,
+            explicitDateByCode,
+            plannedCallCounts,
+            priorityIndex,
+          });
+          refillCandidates.forEach((candidate) => {
+            const callRound = (managementDatesByCode.get(candidate.code) || [])
+              .filter((managementDate) => managementDate < dateKey)
+              .length + 1;
+            const callRoundLabel = candidate.daysArrears > 0
+              ? `${callRound}ª Llamada (Seguimiento por mora)`
+              : `${callRound}ª Llamada (Saldo pendiente)`;
+            const turnNumber = daySlots.length + 1;
+            daySlots.push({
+              client: {
+                ...candidate,
+                scheduledDay: day,
+                scheduledDate: dateKey,
+                callRound,
+                callRoundLabel,
+              },
+              scheduledDay: day,
+              callRound,
+              callRoundLabel,
+              turnNumber,
+              timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+            });
+            plannedCallCounts.set(candidate.code, (plannedCallCounts.get(candidate.code) || 0) + 1);
+          });
+        }
         completedAwareSchedule[day] = daySlots;
         continue;
       }
       const recordedCompletedCodes = completedCodesByDate.get(dateKey) || new Set<string>();
-      const shouldRequirePriorMonthInvoice = selectedMonthKey > currentMonthKey
+      const shouldRequireVerifiedBalance = selectedMonthKey > currentMonthKey
         || (selectedMonthKey === currentMonthKey && day > protectedThroughDay);
-      const completedCodes = shouldRequirePriorMonthInvoice
+      const completedCodes = shouldRequireVerifiedBalance
         ? new Set(
           [...recordedCompletedCodes].filter((code) => invoiceEligibleSet.has(code)),
         )
         : recordedCompletedCodes;
-      const pendingTarget = day <= OPERATIONAL_DAYS_MAX
+      const pendingTarget = isCurrentOrFutureMonth
         ? Math.max(dailyTarget, completedCodes.size)
         : (schedule[day] || []).length;
       const protectedDay = day < protectedThroughDay;
       const promiseUnavailableCodes = buildPromiseUnavailableCodes(agendaManagementRecords, dateKey);
-      const dateUnavailableCodes = new Set([
-        ...resolvedClientCodesThisMonth,
-        ...promiseUnavailableCodes,
-      ]);
       const isCurrentOperationalDay = selectedMonthKey === currentMonthKey
         && day === protectedThroughDay
         && day <= OPERATIONAL_DAYS_MAX;
-      const shouldPrioritizeFollowUps = selectedMonthKey === currentMonthKey
-        && protectedThroughDay > 0
+      const shouldPrioritizeFollowUps = isCurrentOrFutureMonth
         && day >= protectedThroughDay
         && day <= OPERATIONAL_DAYS_MAX;
       const overdueUnpaidPromiseCodes = shouldPrioritizeFollowUps
         ? buildOverdueUnpaidPromiseCodes(agendaManagementRecords, dateKey)
         : new Set<string>();
+      overdueUnpaidPromiseCodes.forEach((code) => promiseUnavailableCodes.delete(code));
+      const dateUnavailableCodes = new Set([
+        ...resolvedClientCodesThisMonth,
+        ...promiseUnavailableCodes,
+      ]);
       const noContactPriorityCodes = shouldPrioritizeFollowUps
         ? new Set(
           Object.entries(schedule)
@@ -1216,7 +1279,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         };
       const priorityCodes = keepEligibleAgendaFollowUps(
         priorityPlan.codes,
-        agendaClients.map((client) => client.code),
+        [
+          ...dailyEligibleClients.map((client) => client.code),
+          ...overdueUnpaidPromiseCodes,
+        ],
       );
       const priorityCodeSet = new Set(priorityCodes);
       const clientByCode = new Map(
@@ -1250,7 +1316,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           timeSlot: BUSINESS_HOURS_SLOTS[index % BUSINESS_HOURS_SLOTS.length],
         }];
       });
-      const routineSlots = shouldPrioritizeFollowUps
+      const routineSlots = isCurrentOrFutureMonth
         ? (schedule[day] || []).filter((slot) => {
           const code = slot.client.code.trim().toUpperCase();
           if (completedCodes.has(code)) return true;
@@ -1262,7 +1328,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         : schedule[day] || [];
       const orderedDaySlots = shouldPrioritizeFollowUps
         ? [...prioritySlots, ...routineSlots]
-        : schedule[day] || [];
+        : routineSlots;
       const daySlots = protectedDay
         ? preserveCompletedDailySlots(orderedDaySlots, {
           target: pendingTarget,
@@ -1285,7 +1351,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
       if (
         day >= protectedThroughDay
-        && day <= OPERATIONAL_DAYS_MAX
+        && (isCurrentOrFutureMonth || day <= OPERATIONAL_DAYS_MAX)
         && dayCodes.size < pendingTarget
       ) {
         const unavailableCodes = new Set([
@@ -1293,7 +1359,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           ...promiseUnavailableCodes,
           ...completedCodes,
         ]);
-        const refillCandidates = selectDailyAgendaRefillCandidates(agendaClients, {
+        const refillCandidates = selectDailyAgendaRefillCandidates(dailyEligibleClients, {
           target: pendingTarget,
           dateKey,
           currentCodes: dayCodes,
@@ -1329,7 +1395,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           const callRound = priorDates.size + 1;
           const callRoundLabel = callRound === 1
             ? '1ª Llamada (Reposición de agenda)'
-            : `${callRound}ª Llamada (Seguimiento por mora)`;
+            : candidate.daysArrears > 0
+              ? `${callRound}ª Llamada (Seguimiento por mora)`
+              : `${callRound}ª Llamada (Saldo pendiente)`;
           const turnNumber = daySlots.length + 1;
           daySlots.push({
             client: {
@@ -1353,7 +1421,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     }
 
     return completedAwareSchedule;
-  }, [prioritizedClients, monthlyAgendaEligibleCodes, monthlyAgendaHistoricalEligibleCodes, monthlyAgendaMoraByCode, dailyQuota, agentAuditRecords, agendaManagementRecords, resolvedClientCodesThisMonth, completedDailySlotKeys, clientsPerDay, selectedMonthKey, selectedYear, selectedMonth, daysInMonth, currentMonthKey, todayParts.day, successfulContactCodesThisMonth]);
+  }, [prioritizedClients, monthlyAgendaEligibleCodes, monthlyAgendaHistoricalEligibleCodes, monthlyAgendaMoraByCode, agentAuditRecords, agendaManagementRecords, resolvedClientCodesThisMonth, completedDailySlotKeys, clientsPerDay, selectedMonthKey, selectedYear, selectedMonth, daysInMonth, currentMonthKey, todayParts.day, todayKey, successfulContactCodesThisMonth]);
 
   const daysDistribution = useMemo(() => {
     const weekdays = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
@@ -1516,7 +1584,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     todayResolvedSlots,
     displayedDaySlots.length,
     dailyQuota,
-    selectedDayOfMonth <= OPERATIONAL_DAYS_MAX,
+    Boolean(activeDayPlan),
   );
   const todayGoal = activeDayPlan ? dailyProgress.goal : 0;
   const dailyQuotaShortfall = activeDayPlan ? dailyProgress.shortfall : 0;
@@ -2360,7 +2428,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 </h2>
               </div>
               <p className="text-xs text-slate-400 mt-1.5 max-w-3xl leading-relaxed">
-                Del día 1 al 21 se programa hasta {clientsPerDay} gestiones por día hábil, sin repetir clientes dentro del mismo día. Si hay menos clientes elegibles, el cumplimiento se mide sobre los realmente asignados. Del día 22 al cierre solo aparecen reprogramaciones cuya fecha ya llegó y promesas que SAN confirmó impagas; los pagados o resueltos se excluyen.
+                Se programan {clientsPerDay} gestiones por cada día hábil, sin repetir clientes dentro del día. Se priorizan mora, reprogramaciones y promesas vencidas; los cupos restantes se completan con saldos pendientes verificados. Se excluyen saldos cero y clientes resueltos.
               </p>
             </div>
 
@@ -2440,9 +2508,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 && !monthlyStateError
                 && dailyQuotaShortfall > 0 && (
                   <span className="mt-1 block text-[10px] leading-tight text-amber-300">
-                    Meta de hasta {dailyQuota}: hay {displayedDaySlots.length} gestiones asignadas para este día.
-                    Completar todas las asignadas cuenta como 100%; no se agregarán clientes pagados, con mora cero,
-                    sin factura de un mes anterior o con promesa vigente.
+                    Meta de {dailyQuota}: hay {displayedDaySlots.length} gestiones asignadas para este día.
+                    Los faltantes se cubren solo con saldo pendiente verificado; no se agregan saldos cero ni clientes resueltos.
                     {agendaEligibilityStats && (
                       <span className="block">
                         {agendaEligibilityStats.assignedClientCount !== null

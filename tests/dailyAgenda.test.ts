@@ -11,8 +11,9 @@ import {
   buildPromiseUnavailableCodes,
   calculateDailyAgendaProgress,
   filterAgendaClientsByInvoiceEligibility,
+  filterAgendaClientsByVerifiedOutstandingBalance,
   filterAgendaClientsByVerifiedMora,
-  filterAgendaSlotsByPriorInvoice,
+  filterAgendaSlotsByEligibleCodes,
   includeVerifiedOverduePromiseCandidates,
   keepEligibleAgendaFollowUps,
   preserveCompletedDailySlots,
@@ -43,15 +44,15 @@ test('future reschedules can cross months and reject past or impossible dates', 
   assert.equal(isValidFutureRescheduleDate('2026-11-31', '2026-11-23'), false);
 });
 
-test('daily completion is measured against the work actually assigned when fewer than quota', () => {
+test('daily completion stays measured against the fixed quota when the agenda is short', () => {
   assert.deepEqual(calculateDailyAgendaProgress(17, 17, 40, true), {
-    goal: 17,
-    percentage: 100,
+    goal: 40,
+    percentage: 42.5,
     shortfall: 23,
   });
   assert.deepEqual(calculateDailyAgendaProgress(22, 25, 40, true), {
-    goal: 25,
-    percentage: 88,
+    goal: 40,
+    percentage: 55,
     shortfall: 15,
   });
   assert.deepEqual(calculateDailyAgendaProgress(3, 3, 40, false), {
@@ -64,6 +65,18 @@ test('daily completion is measured against the work actually assigned when fewer
     percentage: 0,
     shortfall: 0,
   });
+});
+
+test('only SAN-verified positive balances qualify for daily agenda fillers', () => {
+  const eligible = filterAgendaClientsByVerifiedOutstandingBalance([
+    { code: 'OVERDUE', debtVerified: true, totalDebt: 50 },
+    { code: 'CURRENT', debtVerified: true, totalDebt: 12 },
+    { code: 'ZERO', debtVerified: true, totalDebt: 0 },
+    { code: 'UNKNOWN', debtVerified: false, totalDebt: 100 },
+    { code: 'MISSING', debtVerified: true, totalDebt: null },
+  ]);
+
+  assert.deepEqual(eligible.map((client) => client.code), ['OVERDUE', 'CURRENT']);
 });
 
 test('late-month follow-ups include only the latest promise verified as unpaid after its deadline', () => {
@@ -403,6 +416,22 @@ function options(overrides: Partial<Parameters<typeof selectDailyAgendaRefillCan
   };
 }
 
+test('fills a 40-client day from verified positive balances only', () => {
+  const portfolio = [
+    ...clients(45).map((client) => ({ ...client, debtVerified: true, totalDebt: 25 })),
+    { code: 'ZERO', debtVerified: true, totalDebt: 0 },
+    { code: 'UNKNOWN', debtVerified: false, totalDebt: 100 },
+  ];
+  const candidates = filterAgendaClientsByVerifiedOutstandingBalance(portfolio);
+  const selected = selectDailyAgendaRefillCandidates(candidates, options({
+    dateKey: '2026-12-01',
+  }));
+
+  assert.equal(selected.length, 40);
+  assert.equal(new Set(selected.map((client) => client.code)).size, 40);
+  assert.ok(selected.every((client) => client.debtVerified && client.totalDebt > 0));
+});
+
 test('refills a 22-client agenda to 40 without duplicating clients', () => {
   const existing = clients(22);
   const priority = new Map(clients(80).map((client, index) => [client.code, index]));
@@ -495,11 +524,11 @@ test('returns the available unique work when fewer than 40 eligible clients rema
 test('filters current and future days while leaving historical months unchanged', () => {
   const slots = clients(3).map((client) => ({ client }));
   const eligible = ['cl000001', 'CL000003'];
-  const currentDay = filterAgendaSlotsByPriorInvoice(slots, eligible, {
+  const currentDay = filterAgendaSlotsByEligibleCodes(slots, eligible, {
     selectedMonthKey: '2026-11',
     currentMonthKey: '2026-11',
   });
-  const history = filterAgendaSlotsByPriorInvoice(slots, eligible, {
+  const history = filterAgendaSlotsByEligibleCodes(slots, eligible, {
     selectedMonthKey: '2026-10',
     currentMonthKey: '2026-11',
   });
@@ -512,11 +541,11 @@ test('uses last-known eligibility for past dates instead of today freshness', ()
   const slots = clients(3).map((client) => ({ client }));
   const historicalEligible = ['CL000001', 'CL000003'];
   const freshEligible = ['CL000001'];
-  const yesterday = filterAgendaSlotsByPriorInvoice(slots, historicalEligible, {
+  const yesterday = filterAgendaSlotsByEligibleCodes(slots, historicalEligible, {
     selectedMonthKey: '2026-11',
     currentMonthKey: '2026-11',
   });
-  const tomorrow = filterAgendaSlotsByPriorInvoice(slots, freshEligible, {
+  const tomorrow = filterAgendaSlotsByEligibleCodes(slots, freshEligible, {
     selectedMonthKey: '2026-11',
     currentMonthKey: '2026-11',
   });
@@ -623,7 +652,7 @@ test('fills future days with eligible clients and keeps saved day data unmodifie
   const initiallyPlanned = [...ineligible, ...eligible]
     .slice(0, 40)
     .map((client) => ({ client }));
-  const futureSlots = filterAgendaSlotsByPriorInvoice(
+  const futureSlots = filterAgendaSlotsByEligibleCodes(
     initiallyPlanned,
     eligible.map((client) => client.code),
     {
@@ -649,7 +678,7 @@ test('fills future days with eligible clients and keeps saved day data unmodifie
     { client: eligible[0] },
     { client: ineligible[0] },
   ];
-  const todaySlots = filterAgendaSlotsByPriorInvoice(
+  const todaySlots = filterAgendaSlotsByEligibleCodes(
     completedToday,
     eligible.map((client) => client.code),
     {

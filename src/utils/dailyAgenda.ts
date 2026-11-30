@@ -47,11 +47,20 @@ export function filterAgendaClientsByInvoiceEligibility<
     .filter((client) => eligibleCodes.has(String(client.code || '').trim().toUpperCase()));
 }
 
+export function filterAgendaClientsByVerifiedOutstandingBalance<
+  T extends DailyAgendaCandidate & { debtVerified?: boolean; totalDebt?: number | null },
+>(clients: T[]): T[] {
+  return clients.filter((client) =>
+    client.debtVerified === true
+    && Number.isFinite(Number(client.totalDebt))
+    && Number(client.totalDebt) > 0
+  );
+}
+
 /**
- * Filters slots against the eligibility snapshot selected by the caller:
- * fresh data for current/future dates and last-known data for past dates.
+ * Filters slots against the eligible client codes selected by the caller.
  */
-export function filterAgendaSlotsByPriorInvoice<
+export function filterAgendaSlotsByEligibleCodes<
   T extends { client: DailyAgendaCandidate },
 >(
   slots: T[],
@@ -72,8 +81,8 @@ export function filterAgendaSlotsByPriorInvoice<
 }
 
 /**
- * Overdue promises and reschedules still need verified overdue debt: a client
- * that only owes the current month's invoice is settled until next month.
+ * Keeps follow-ups within the caller's eligible portfolio. Callers can include
+ * SAN-verified overdue promises even when no current balance snapshot exists.
  */
 export function keepEligibleAgendaFollowUps(
   codes: Iterable<string>,
@@ -422,7 +431,7 @@ export function calculateDailyAgendaProgress(
   fixedQuotaApplies: boolean,
 ): { goal: number; percentage: number; shortfall: number } {
   const assigned = Math.max(0, assignedCount);
-  const goal = fixedQuotaApplies ? Math.min(quota, assigned) : assigned;
+  const goal = fixedQuotaApplies ? Math.max(0, quota) : assigned;
   const percentage = goal > 0
     ? Math.min(100, Math.max(0, (completedCount / goal) * 100))
     : 0;
