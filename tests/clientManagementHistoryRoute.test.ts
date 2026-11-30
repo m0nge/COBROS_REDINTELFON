@@ -38,6 +38,9 @@ test('returns all client history only after checking the agent’s country and a
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = new URL(String(input));
     requests.push(url.pathname + url.search);
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return jsonResponse([{ Codigo: 'CL003263', codigocobros: 'AGENTE' }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) return jsonResponse({ id: 'auth-agent' });
     if (url.pathname.endsWith('/rest/v1/agentes')) {
       return jsonResponse([{
@@ -89,7 +92,7 @@ test('returns all client history only after checking the agent’s country and a
     assert.deepEqual(payload.records.map((record) => record.id), ['management-2', 'management-1']);
     assert.equal(payload.records[0].pbxExtension, '6031');
     assert.equal(payload.records[0].durationSeconds, 92);
-    assert.ok(requests.some((request) => request.includes('/rest/v1/asignaciones_cartera_fija')));
+    assert.ok(requests.some((request) => request.includes('/api/Cliente/clienteasignadocobros?var_pais=SV')));
     assert.ok(requests.some((request) => request.includes('/rest/v1/bitacora_gestiones')));
     assert.ok(requests.some((request) => request.includes('agentes.pais=eq.SV')));
   } finally {
@@ -111,6 +114,9 @@ test('denies an agent a history request for a client outside their portfolio', a
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = new URL(String(input));
     requests.push(url.pathname);
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return jsonResponse([{ Codigo: 'CL003263', codigocobros: 'AGENTE' }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) return jsonResponse({ id: 'auth-agent' });
     if (url.pathname.endsWith('/rest/v1/agentes')) {
       return jsonResponse([{

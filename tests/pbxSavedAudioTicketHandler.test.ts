@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pbxSavedManagementAudioTicketHandler } from '../server/routes/pbxCalls.ts';
 import { verifyPbxAudioTicket } from '../server/pbx.ts';
+import { clearSapCobrosPortfolioCache } from '../server/sapCobrosPortfolio.ts';
 
 const RECORD_ID = '2b92df89-5bba-4dab-9af5-8bb2b613ef2c';
 
@@ -35,6 +36,7 @@ function responseRecorder() {
 }
 
 function makeRequestFetch(options: TestContext = {}) {
+  clearSapCobrosPortfolioCache();
   const {
     role = 'agente',
     userAgentId = 'agent-1',
@@ -55,6 +57,12 @@ function makeRequestFetch(options: TestContext = {}) {
     const method = String(init?.method || 'GET').toUpperCase();
     requests.push({ method, path: url.pathname.replace('/rest/v1/', '') });
 
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json([{
+        Codigo: assignedClient ? 'CL001' : 'CL002',
+        codigocobros: 'AGENT',
+      }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) {
       return Response.json({ id: 'auth-user-1', email: 'agent@example.invalid' });
     }
@@ -143,7 +151,7 @@ test('allows an admin to issue an audio ticket for a management in the admin’s
     verifyPbxAudioTicket(ticketFromResponse(response), 'unit-test-only')?.agentId,
     'agent-2',
   );
-  assert.equal(requests.some((request) => request.path === 'asignaciones_cartera_fija'), false);
+  assert.equal(requests.some((request) => request.path.includes('/api/Cliente/clienteasignadocobros')), false);
 });
 
 test('requires an assigned client before an agent can listen to another agent’s shared management', async () => {
@@ -154,7 +162,7 @@ test('requires an assigned client before an agent can listen to another agent’
 
   assert.equal(response.statusCode, 403);
   assert.equal(response.body?.error, 'CLIENT_ACCESS_DENIED');
-  assert.equal(requests.some((request) => request.path === 'asignaciones_cartera_fija'), true);
+  assert.equal(requests.some((request) => request.path.includes('/api/Cliente/clienteasignadocobros')), true);
 });
 
 test('allows an assigned agent to listen to shared management and blocks another country', async () => {

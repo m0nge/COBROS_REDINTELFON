@@ -426,7 +426,10 @@ export default function App() {
         if (data.success) {
           setLastSyncTimestamp(data.lastSync);
           await loadCarteraData(currentCountry);
-          showToast(`✓ Sincronización exitosa con SAP: ${data.counts.sv} clientes SV, ${data.counts.gt} clientes GT.`);
+          const countryCount = data.counts[currentCountry.toLowerCase()];
+          showToast(data.sanWarning
+            ? `SAP actualizado: ${countryCount} clientes ${currentCountry}. SAN no se actualizó; se conserva el último saldo verificado.`
+            : `✓ Sincronización exitosa con SAP: ${countryCount} clientes ${currentCountry}.`);
           return;
         }
       }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import handler from '../server/routes/paymentEvidence.ts';
+import { clearSapCobrosPortfolioCache } from '../server/sapCobrosPortfolio.ts';
 
 function responseRecorder() {
   return {
@@ -19,6 +20,7 @@ function responseRecorder() {
 }
 
 function installFetchMock(recordAgentId: string, includeAssignment = true) {
+  clearSapCobrosPortfolioCache();
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
   const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -28,6 +30,12 @@ function installFetchMock(recordAgentId: string, includeAssignment = true) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     requests.push(url);
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json([{
+        Codigo: includeAssignment ? 'CL001' : 'CL002',
+        codigocobros: 'AGENT',
+      }]);
+    }
     if (url.pathname.endsWith('/auth/v1/user')) {
       return Response.json({ id: 'auth-agent' });
     }

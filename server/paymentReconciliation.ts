@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { supabaseRestRequest } from './supabaseAuth.js';
+import { getSapPortfolioAssignmentRows, supabaseRestRequest } from './supabaseAuth.js';
 import { reconcilePbxTranscriptions } from './routes/pbxTranscriptionsCron.js';
 
 type Country = 'SV' | 'GT';
@@ -663,19 +663,25 @@ async function getCurrentPortfolioGroups(
   month: string,
   country?: Country,
 ): Promise<ClientPeriod[]> {
-  const params = new URLSearchParams({
-    select: 'pais,codigo_cliente',
-    order: 'pais.asc,codigo_cliente.asc',
-  });
-  if (country) params.set('pais', `eq.${country}`);
-  const assignmentRows = await getAllRows(`asignaciones_cartera_fija?${params.toString()}`);
   const groups = new Map<string, ClientPeriod>();
-  for (const row of assignmentRows) {
-    const country = String(row.pais || '').trim().toUpperCase() as Country;
-    const clientCode = String(row.codigo_cliente || '').trim().toUpperCase();
-    if (!clientCode || (country !== 'SV' && country !== 'GT')) continue;
-    const key = `${country}:${clientCode}`;
-    if (!groups.has(key)) groups.set(key, { country, clientCode, periods: new Map([[month, 0]]) });
+  const countries: Country[] = country ? [country] : ['SV', 'GT'];
+  const portfolios = await Promise.all(
+    countries.map((selectedCountry) => getSapPortfolioAssignmentRows(selectedCountry)),
+  );
+  for (let index = 0; index < countries.length; index += 1) {
+    const selectedCountry = countries[index];
+    for (const row of portfolios[index].assignments) {
+      const clientCode = String(row.codigo_cliente || '').trim().toUpperCase();
+      if (!clientCode) continue;
+      const key = `${selectedCountry}:${clientCode}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          country: selectedCountry,
+          clientCode,
+          periods: new Map([[month, 0]]),
+        });
+      }
+    }
   }
   return [...groups.values()];
 }

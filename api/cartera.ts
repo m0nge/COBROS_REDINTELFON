@@ -4,10 +4,11 @@ type RawClient = Record<string, unknown>;
 import {
   authenticateAgentRequest,
   assertAgentCountryAccess,
-  getAssignedClientCodes,
+  getSapPortfolioAssignmentRows,
   respondAuthError,
   supabaseRestRequest,
 } from '../server/supabaseAuth.js';
+import { getSapClientCode, isActiveSapCobrosClient } from '../server/sapCobrosPortfolio.js';
 import estadoCarteraMensualHandler from '../server/routes/estadoCarteraMensual.js';
 import pagoRealizadoHandler from '../server/routes/pagoRealizado.js';
 import corroborarPromesaHandler from '../server/routes/corroborarPromesa.js';
@@ -30,37 +31,10 @@ function text(value: unknown): string | null {
   return result || null;
 }
 
-function isActive(raw: RawClient): boolean {
-  const status = String(
-    raw.estatus || raw.status || raw.estado || raw.Estatus || raw.Status || raw.Estado || '',
-  )
-    .trim()
-    .toUpperCase();
-  if (
-    status.includes('INACT') ||
-    status.includes('BAJA') ||
-    status.includes('CANCEL') ||
-    status.includes('SUSPEND') ||
-    status === 'NO ACTIVO' ||
-    status === 'NO'
-  ) {
-    return false;
-  }
-
-  const classification = String(raw.clasificacion || raw.CLASIFICACION || '')
-    .trim()
-    .toUpperCase();
-  return !(
-    classification.includes('INACT') ||
-    classification.includes('BAJA') ||
-    classification.includes('CANCEL')
-  );
-}
-
 function toClient(raw: RawClient, country: Country) {
   return {
-    code: text(raw.Codigo || raw.codigo || raw.code) || '',
-    name: text(raw.Nombre || raw.nombre || raw.name) || '',
+    code: getSapClientCode(raw) || '',
+    name: text(raw.Nombre || raw.nombre || raw.name || raw.Nombre_Cliente || raw.nombre_cliente) || '',
     address: text(raw.address || raw.direccion),
     phone1: text(raw.phone1),
     phone2: text(raw.phone2),
@@ -172,27 +146,6 @@ async function loadSanPortfolioSnapshots(
   return snapshots;
 }
 
-async function loadFallbackAssignedClients(
-  country: Country,
-  missingCodes: string[],
-  context: any,
-): Promise<RawClient[]> {
-  const rows: RawClient[] = [];
-  for (let index = 0; index < missingCodes.length; index += 100) {
-    const params = new URLSearchParams({
-      select: 'codigo,nombre,direccion,phone1,phone2,celular,departamento,municipio,correo,clasificacion,gestor_comercial,email_gestor,codigo_gestor',
-      pais: `eq.${country}`,
-      codigo: `in.(${missingCodes.slice(index, index + 100).join(',')})`,
-      order: 'codigo.asc',
-      limit: '1000',
-    });
-    const { body } = await supabaseRestRequest(`clientes?${params}`, {}, context);
-    if (!Array.isArray(body)) throw new Error('ASSIGNED_CLIENT_FALLBACK_INVALID');
-    rows.push(...body);
-  }
-  return rows;
-}
-
 function validManagementState(value: unknown): string | undefined {
   const allowed = new Set([
     'Pendiente',
@@ -208,22 +161,10 @@ function validManagementState(value: unknown): string | undefined {
 
 async function loadSharedManagement(
   country: Country,
+  assignmentRows: Array<{ pais: string; codigo_cliente: string; agente_id: string }>,
   visibleCodes: Set<string> | null,
   context: any,
 ) {
-  const assignmentParams = new URLSearchParams({
-    select: 'pais,codigo_cliente,agente_id',
-    pais: `eq.${country}`,
-    order: 'codigo_cliente.asc',
-    limit: '5000',
-  });
-  const { body: assignmentRows } = await supabaseRestRequest(
-    `asignaciones_cartera_fija?${assignmentParams}`,
-    {},
-    context,
-  );
-  if (!Array.isArray(assignmentRows)) throw new Error('SHARED_ASSIGNMENTS_INVALID');
-
   const agentsByCode = new Map<string, Set<string>>();
   for (const row of assignmentRows) {
     if (String(row.pais || '').trim().toUpperCase() !== country) continue;
@@ -357,46 +298,25 @@ export default async function handler(req: any, res: any) {
     return respondAuthError(res, error);
   }
 
-  let assignedClientCodes: Set<string>;
   try {
-    assignedClientCodes = await getAssignedClientCodes(context);
-  } catch (error) {
-    return respondAuthError(res, error);
-  }
-
-  const sapKey = process.env.SAP_API_KEY;
-  if (!sapKey) {
-    return res.status(503).json({ success: false, error: 'SAP_NOT_CONFIGURED' });
-  }
-
-  const url = new URL('https://sapapi.red.com.sv/api/Cliente/clienteasignado');
-  url.searchParams.set('var_pais', country);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-
-  try {
-    const response = await fetch(url.toString(), {
-      method: 'GET',
-      headers: { 'X-API-KEY': sapKey, Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      return res.status(502).json({
-        success: false,
-        error: 'SAP_UPSTREAM_FAILED',
-        upstreamStatus: response.status,
-      });
-    }
-
-    const rawRows = await response.json();
-    if (!Array.isArray(rawRows)) {
-      return res.status(502).json({ success: false, error: 'SAP_RESPONSE_INVALID' });
-    }
+    const portfolio = await getSapPortfolioAssignmentRows(country, context);
+    const activeSapRows = portfolio.clients.filter(
+      (client) => isActiveSapCobrosClient(client) && Boolean(getSapClientCode(client)),
+    );
+    const sapCodes = new Set(activeSapRows.map(getSapClientCode).filter(Boolean));
+    const assignedClientCodes = context.agent.rol === 'admin'
+      ? sapCodes
+      : new Set(
+        portfolio.assignments
+          .filter((row) => row.agente_id === context.agent.id)
+          .map((row) => row.codigo_cliente),
+      );
 
     let sharedManagement: Awaited<ReturnType<typeof loadSharedManagement>>;
     try {
       sharedManagement = await loadSharedManagement(
         country,
+        portfolio.assignments,
         context.agent.rol === 'admin' ? null : assignedClientCodes,
         context,
       );
@@ -408,32 +328,28 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const sapRows = (rawRows as RawClient[])
-      .filter((client) => client && typeof client === 'object' && isActive(client))
-      .map((client) => toClient(client, country));
-    const sapCodes = new Set(
-      (rawRows as RawClient[])
-        .map((client) => String(client?.Codigo || client?.codigo || client?.code || '').trim().toUpperCase())
-        .filter(Boolean),
+    const agentNameById = new Map(
+      portfolio.agents.map((agent) => [agent.id, agent.nombre]),
     );
-    const missingAssignedCodes = [...assignedClientCodes].filter((code) => !sapCodes.has(code));
-
-    let fallbackRows: RawClient[];
-    try {
-      fallbackRows = await loadFallbackAssignedClients(country, missingAssignedCodes, context);
-    } catch {
-      return res.status(502).json({
-        success: false,
-        error: 'ASSIGNED_CLIENT_FALLBACK_UNAVAILABLE',
-        message: 'No se pudo completar la cartera desde los registros asignados; intenta refrescar de nuevo.',
-      });
-    }
-
-    const clients = [...sapRows, ...fallbackRows.filter(isActive).map((client) => toClient(client, country))]
-      .filter((client) => (
-        context.agent.rol === 'admin'
-        || assignedClientCodes.has(String(client.code).trim().toUpperCase())
-      ))
+    const clients = activeSapRows
+      .map((rawClient) => {
+        const client = toClient(rawClient, country);
+        const code = getSapClientCode(rawClient);
+        const assignedAgentIds = portfolio.assignments
+          .filter((row) => row.codigo_cliente === code)
+          .map((row) => row.agente_id);
+        return {
+          ...client,
+          assignedAgentId: assignedAgentIds[0],
+          assignedAgentIds,
+          assignedAgentName: assignedAgentIds.length
+            ? assignedAgentIds.map((agentId) => agentNameById.get(agentId)).filter(Boolean).join(' / ')
+            : 'Sin asignar',
+          isFixedAssignment: assignedAgentIds.length > 0,
+          isSharedAssignment: assignedAgentIds.length > 1,
+        };
+      })
+      .filter((client) => context.agent.rol === 'admin' || assignedClientCodes.has(client.code))
       .map((client) => {
         const code = String(client.code).trim().toUpperCase();
         if (!sharedManagement.sharedCodes.has(code)) return client;
@@ -486,13 +402,15 @@ export default async function handler(req: any, res: any) {
       success: true,
       count: clientsWithSanSnapshot.length,
       pais: country,
-      lastSync: new Date().toISOString(),
+      lastSync: portfolio.lastSync,
       ...(sanMoraWarning ? { sanMoraWarning } : {}),
       clients: clientsWithSanSnapshot,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('SAP_')) {
+      const status = error.message === 'SAP_NOT_CONFIGURED' ? 503 : 502;
+      return res.status(status).json({ success: false, error: error.message });
+    }
     return res.status(502).json({ success: false, error: 'SAP_REQUEST_FAILED' });
-  } finally {
-    clearTimeout(timeout);
   }
 }

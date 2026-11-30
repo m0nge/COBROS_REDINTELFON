@@ -26,7 +26,7 @@ El sistema cuenta con dos perfiles de usuario completamente funcionales: **Admin
 - Cambio de país instantáneo con persistencia de estado y filtros de cartera dedicados.
 
 ### 2.2. Ingesta, Asignación Manual y Procesamiento de Cartera SAP ERP
-- **Sincronización Automática vía API:** Consume el endpoint de SAP `sapapi.red.com.sv/api/Cliente/clienteasignado` con enriquecimiento de datos cada 3 minutos.
+- **Cartera desde SAP:** Consume `sapapi.red.com.sv/api/Cliente/clienteasignadocobros` para obtener clientes y gestores; Coolify actualiza el espejo relacional y los saldos verificados de SAN una vez al día a las 00:05 (hora de El Salvador).
 - **Filtro Estricto de Clientes Activos (`estatus`):** El sistema excluye automáticamente cualquier cliente con estatus inactivo (`INACTIVO`, `BAJA`, `CANCELADO`, `SUSPENDIDO`). Únicamente los clientes activos forman parte de la cartera gestionable.
 - **Carga Manual de Cartera Individual por Agente (Excel / PDF):** Los administradores pueden ingresar a cualquier agente y subirle su cartera específica en archivos `.xlsx`, `.xls`, `.csv` o `.pdf`.
   - El motor inteligente reconoce automáticamente las columnas esenciales: **Código de Cliente** (ej. `CL000519`, `cod de cliente`, `cardcode`) y **Nombre de Cliente** (`nombre`, `cliente`, `razon social`).

@@ -4,9 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "tsx server/coolify.ts",
     "build": "vite build",
-    "start": "tsx server.ts",
+    "start": "tsx server/coolify.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "test": "node --import tsx --import ./tests/setupEnv.ts --test tests/*.test.ts",

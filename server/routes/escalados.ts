@@ -3,6 +3,7 @@ import {
   assertAgentClientAccess,
   assertAgentCountryAccess,
   authenticateAgentRequest,
+  getAssignedClientCodesForAgent,
   respondAuthError,
   supabaseRestRequest,
 } from '../supabaseAuth.js';
@@ -139,19 +140,8 @@ async function importCriticalClients(context: any, country: Country, body: Recor
     if (!Array.isArray(agentRows) || agentRows.length === 0) {
       throw new ApiAuthError('El gestor no existe en el país seleccionado.', 404, 'AGENT_NOT_FOUND');
     }
-    const assignmentParams = new URLSearchParams({
-      select: 'codigo_cliente',
-      pais: `eq.${country}`,
-      agente_id: `eq.${agentId}`,
-      codigo_cliente: `eq.${clientCode}`,
-      limit: '1',
-    });
-    const { body: assignments } = await supabaseRestRequest(
-      `asignaciones_cartera_fija?${assignmentParams}`,
-      {},
-      context,
-    );
-    if (!Array.isArray(assignments) || assignments.length === 0) {
+    const assignedCodes = await getAssignedClientCodesForAgent(context, agentId);
+    if (!assignedCodes.has(clientCode)) {
       throw new ApiAuthError(
         `El gestor seleccionado no tiene asignado al cliente ${clientCode}.`,
         403,
