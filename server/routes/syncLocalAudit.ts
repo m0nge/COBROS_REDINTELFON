@@ -24,10 +24,15 @@ import {
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
 import { getGeneralPortfolioManagementBlockReason } from '../../src/utils/managementEligibility.js';
 import {
-  sendSanTelemanagement,
-  type SanTelemanagementInput,
-  type SanTelemanagementResult,
-} from '../sanTelemanagement.js';
+  isKnownTelegestionTipification,
+  isPaidTipificationCode,
+  isPromiseTipificationCode,
+} from '../../shared/telegestion.js';
+import {
+  sendMakeTelegestion,
+  type MakeTelegestionInput,
+  type MakeTelegestionResult,
+} from '../makeTelegestion.js';
 
 type Country = 'SV' | 'GT';
 type AuditInput = Record<string, unknown>;
@@ -40,7 +45,7 @@ export type PreparedRecord = {
   channel: 'Llamada' | 'WhatsApp' | 'Email' | 'Visita';
   agreement: string;
   row: Record<string, unknown>;
-  sanInput: SanTelemanagementInput;
+  makeInput: MakeTelegestionInput;
 };
 
 const AGREEMENTS = new Set([
@@ -445,13 +450,16 @@ export default async function handler(req: any, res: any) {
       const contactSuccess = normalizeContact(record.contactSuccess);
       const channel = resolvePersistedChannel(record.channel, contactSuccess, values);
       const agreement = text(record.agreement);
+      const tipificationCode = text(values.sanTipificationCode);
       const scheduledForDate = validDateOnly(record.scheduledForDate)
         || validDateOnly(values.scheduledForDate)
         || dateKey(createdAt);
       const recordState = normalizeState(record.status) || normalizeState(values.estado);
       const todayKey = getElSalvadorDateKey();
       const deadlineDate = validDateOnly(record.deadlineDate) || validDateOnly(values.deadlineDate);
-      const isPromiseAgreement = agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas';
+      const isPromiseAgreement = isLocalStorageSync
+        ? agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas'
+        : isPromiseTipificationCode(tipificationCode);
       const rescheduleDate = validDateOnly(values.rescheduleDate);
 
       if (
@@ -469,6 +477,38 @@ export default async function handler(req: any, res: any) {
       ) {
         skippedCount += 1;
         continue;
+      }
+      if (!isLocalStorageSync) {
+        if (!isKnownTelegestionTipification(tipificationCode)) {
+          throw new ApiAuthError(
+            'Selecciona una tipificación SAN válida antes de guardar.',
+            422,
+            'INVALID_TIPIFICATION',
+          );
+        }
+        if (isPaidTipificationCode(tipificationCode)) {
+          throw new ApiAuthError(
+            'Las tipificaciones de pago cumplido deben guardarse con el formulario de comprobante.',
+            422,
+            'PAYMENT_ENDPOINT_REQUIRED',
+          );
+        }
+        if (isPromiseTipificationCode(tipificationCode) !== (
+          agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas'
+        )) {
+          throw new ApiAuthError(
+            'La tipificación seleccionada no coincide con el resultado de la gestión.',
+            422,
+            'TIPIFICATION_RESULT_MISMATCH',
+          );
+        }
+        if (!isPromiseTipificationCode(tipificationCode) && recordState !== 'Reprogramado') {
+          throw new ApiAuthError(
+            'Esta tipificación debe quedar reprogramada para una fecha futura.',
+            422,
+            'TIPIFICATION_RESCHEDULE_REQUIRED',
+          );
+        }
       }
       if (!isLocalStorageSync && scheduledForDate.slice(0, 7) !== todayKey.slice(0, 7)) {
         throw new ApiAuthError(
@@ -658,22 +698,24 @@ export default async function handler(req: any, res: any) {
         createdAt: timestamp.toISOString(),
         channel,
         agreement,
-        sanInput: {
+        makeInput: {
           clientCode,
           clientName: text(record.clientName),
           country,
-          agentName: context.agent.nombre,
+          username: context.agent.email || context.agent.nombre,
           timestamp: timestamp.toISOString(),
-          agreement,
-          contactSuccess: text(record.contactSuccess),
-          channel,
-          deadlineDate: deadlineDate || undefined,
+          tipificationCode,
+          managed: text(values.gestionado) || (contactSuccess === 'Si' ? 'S' : 'N'),
+          comment: text(record.observations),
+          promiseDate: deadlineDate || undefined,
           promiseTime: text(record.promiseTime) || text(values.promiseTime),
-          committedAmount: Number.isFinite(amount) ? amount : 0,
+          promiseAmount: Number.isFinite(amount) ? amount : 0,
+          rescheduleDate: rescheduleDate || undefined,
+          paymentDate: text(values.paymentDate) || undefined,
+          paymentAmount: Number(values.paymentAmount) || 0,
+          email1: text(values.correo1) || text(values.email1) || null,
+          email2: text(values.correo2) || text(values.email2) || null,
           contactPhone: text(record.contactPhone) || text(values.contactPhone),
-          contactEmail: text(record.contactEmail) || text(values.contactEmail),
-          observations: text(record.observations),
-          dynamicValues,
         },
         row: {
           agente_id: context.agent.id,
@@ -805,7 +847,7 @@ export default async function handler(req: any, res: any) {
         skippedCount,
         pbxCallOmittedCount,
         missingClientCodes,
-        sanSync: { status: 'skipped', reason: 'not_eligible' },
+        makeSync: { status: 'skipped', reason: 'not_eligible' },
       });
     }
 
@@ -819,10 +861,11 @@ export default async function handler(req: any, res: any) {
       context,
     );
     const importedCount = verifyInsertedRows(pending, inserted);
-    let sanSync: SanTelemanagementResult = { status: 'skipped', reason: 'not_eligible' };
+    let makeSync: MakeTelegestionResult = { status: 'skipped', reason: 'not_eligible' };
     if (!isLocalStorageSync && importedCount > 0) {
-      const promise = pending.find((record) => record.agreement === 'Promesa de Pago');
-      if (promise) sanSync = await sendSanTelemanagement(promise.sanInput);
+      const results = await Promise.all(pending.map((record) => sendMakeTelegestion(record.makeInput)));
+      const failed = results.find((result) => result.status !== 'saved');
+      makeSync = failed || { status: 'saved', httpStatus: results.at(-1)?.httpStatus };
     }
     return res.status(200).json({
       success: true,
@@ -831,7 +874,7 @@ export default async function handler(req: any, res: any) {
       skippedCount,
       pbxCallOmittedCount,
       missingClientCodes,
-      sanSync,
+      makeSync,
     });
   } catch (error) {
     return respondAuthError(res, error);

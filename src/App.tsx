@@ -725,7 +725,9 @@ export default function App() {
     showToast('✓ Formulario dinámico de bitácora actualizado con éxito.');
   };
 
-  const handleSaveEscalatedManagement = async (record: GestionAuditRecord) => {
+  const handleSaveEscalatedManagement = async (
+    record: GestionAuditRecord,
+  ): Promise<'saved' | 'failed' | 'skipped'> => {
     const dynamicValues = record.dynamicValues || {};
     const isPayment = record.agreement === 'Pago realizado'
       || dynamicValues.paymentOutcome === 'payment_received';
@@ -768,6 +770,7 @@ export default function App() {
     if (!response.ok || !payload.success) {
       throw new Error(payload.message || 'No se pudo guardar la gestión del cliente escalado.');
     }
+    return payload.makeSync?.status || 'skipped';
   };
 
   // Save successful gestion
@@ -775,7 +778,7 @@ export default function App() {
     clientCode: string,
     updatedRecord?: Partial<Client>,
     _auditRecord?: GestionAuditRecord,
-    sanSyncStatus?: 'saved' | 'failed' | 'skipped',
+    makeSyncStatus?: 'saved' | 'failed' | 'skipped',
   ) => {
     const wasEditing = Boolean(selectedGestionForEdit);
     // GestionModal calls this only after the database API confirms the write.
@@ -785,11 +788,11 @@ export default function App() {
     setSelectedGestionForEdit(null);
     setIsEscalatedAdminManagement(false);
     window.dispatchEvent(new Event('red-cobranza:audit-sync-complete'));
-    if (sanSyncStatus === 'saved') {
-      showToast(`✓ Gestión guardada en Tus Gestiones y SAN para el cliente ${clientCode}.`);
-    } else if (sanSyncStatus === 'failed') {
-      showToast(`✓ Gestión guardada en Tus Gestiones para el cliente ${clientCode}.`);
-    } else if (sanSyncStatus === 'skipped' && updatedRecord?.state === 'Reprogramado') {
+    if (makeSyncStatus === 'saved') {
+      showToast(`✓ Gestión guardada en Tus Gestiones y enviada a Make para SAN: ${clientCode}.`);
+    } else if (makeSyncStatus === 'failed') {
+      showToast(`✓ Gestión guardada en Tus Gestiones para ${clientCode}; no se confirmó el envío externo.`);
+    } else if (makeSyncStatus === 'skipped' && updatedRecord?.state === 'Reprogramado') {
       showToast(`✓ Reprogramación guardada en Tus Gestiones para el cliente ${clientCode}.`);
     } else {
       showToast(`✓ Gestión ${wasEditing ? 'actualizada' : 'guardada'} en Tus Gestiones para el cliente ${clientCode}.`);
