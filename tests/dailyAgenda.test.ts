@@ -417,7 +417,7 @@ function options(overrides: Partial<Parameters<typeof selectDailyAgendaRefillCan
   };
 }
 
-test('26 mora clients stay and 14 current balances do not fill the agenda', () => {
+test('26 mora clients and 14 verified positive balances fill the 40-client agenda', () => {
   const priority = Array.from({ length: 26 }, (_, index) => ({
     code: `MORA${String(index + 1).padStart(2, '0')}`,
     daysArrears: 120 - index,
@@ -435,6 +435,7 @@ test('26 mora clients stay and 14 current balances do not fill the agenda', () =
   const excluded = [
     { code: 'PAGADO', daysArrears: 80, debtVerified: true, totalDebt: 90, hasManager: true },
     { code: 'CERO', daysArrears: 10, debtVerified: true, totalDebt: 0, hasManager: true },
+    { code: 'CERO-SIN-MORA', daysArrears: 0, debtVerified: true, totalDebt: 0, hasManager: true },
     { code: 'DESCONOCIDO', daysArrears: 15, debtVerified: false, totalDebt: 70, hasManager: true },
     { code: 'SIN-GESTOR', daysArrears: 40, debtVerified: true, totalDebt: 60, hasManager: false },
     { code: 'mora01', daysArrears: 1, debtVerified: true, totalDebt: 10, hasManager: true },
@@ -449,27 +450,30 @@ test('26 mora clients stay and 14 current balances do not fill the agenda', () =
     },
   );
 
-  assert.equal(selected.length, 26);
-  assert.equal(new Set(selected.map((client) => client.code)).size, 26);
+  assert.equal(selected.length, 40);
+  assert.equal(new Set(selected.map((client) => client.code)).size, 40);
   assert.deepEqual(selected.slice(0, 2).map((client) => client.code), ['MORA01', 'MORA02']);
   assert.deepEqual(
-    selected.slice(2).map((client) => client.code),
+    selected.slice(2, 26).map((client) => client.code),
     priority.slice(2).map((client) => client.code),
   );
-  assert.equal(selected.some((client) => client.code.startsWith('SALDO')), false);
+  assert.deepEqual(
+    selected.slice(26).map((client) => client.code),
+    fillers.map((client) => client.code),
+  );
   assert.equal(counts.overduePromise, 1);
   assert.equal(counts.dueReschedule, 1);
   assert.equal(counts.mora, 24);
   assert.equal(counts.positiveBalanceWithoutMora, 14);
-  assert.equal(counts.eligible, 26);
+  assert.equal(counts.eligible, 40);
   assert.equal(counts.excludedPaid, 1);
-  assert.equal(counts.excludedZeroOrUnknownBalance, 2);
+  assert.equal(counts.excludedZeroOrUnknownBalance, 3);
   assert.equal(counts.excludedNoManager, 1);
   assert.equal(counts.excludedDuplicate, 1);
-  assert.equal(counts.shortfall, 14);
+  assert.equal(counts.shortfall, 0);
 });
 
-test('a current client enters only as an overdue promise or a due reschedule', () => {
+test('a current client with positive balance fills after promise, reschedule, and mora clients', () => {
   const { selected, counts } = composeDailyAgenda([
     { code: 'ALDIA', daysArrears: 0, debtVerified: true, totalDebt: 80, hasManager: true },
     { code: 'PROMESA', daysArrears: 0, debtVerified: true, totalDebt: 10, hasManager: true },
@@ -482,9 +486,9 @@ test('a current client enters only as an overdue promise or a due reschedule', (
     unavailableCodes: [],
   });
 
-  assert.deepEqual(selected.map((client) => client.code), ['PROMESA', 'REPROG', 'MORA']);
+  assert.deepEqual(selected.map((client) => client.code), ['PROMESA', 'REPROG', 'MORA', 'ALDIA']);
   assert.equal(counts.positiveBalanceWithoutMora, 1);
-  assert.equal(counts.shortfall, 37);
+  assert.equal(counts.shortfall, 36);
 });
 
 test('reports the shortfall instead of inventing clients when fewer than 40 are eligible', () => {

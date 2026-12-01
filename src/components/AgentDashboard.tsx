@@ -832,9 +832,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
 
   const workloadSchedule = useMemo(() => {
-    // Current/future dates require a fresh SAN-verified positive balance.
-    const scheduleClients = prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
     const isCurrentOrFutureMonth = selectedMonthKey >= currentMonthKey;
+    // Current/future dates require a fresh SAN-verified positive balance.
+    const scheduleClients = isCurrentOrFutureMonth
+      ? prioritizedClients
+      : prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
     const outstandingBalanceClients = isCurrentOrFutureMonth
       ? filterAgendaClientsByVerifiedOutstandingBalance(scheduleClients)
       : scheduleClients;
@@ -850,8 +852,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       !isCurrentOrFutureMonth
       || outstandingBalanceCodes.has(client.code.trim().toUpperCase())
     );
-    const dailyEligibleClients = (isCurrentOrFutureMonth ? outstandingBalanceClients : agendaClients)
-      .filter((client) => Number(client.daysArrears) > 0);
+    const dailyEligibleClients = isCurrentOrFutureMonth
+      ? outstandingBalanceClients
+      : agendaClients.filter((client) => Number(client.daysArrears) > 0);
     const noSuccessfulContactCodes = new Set(
       selectedMonthKey === currentMonthKey
         ? dailyEligibleClients
@@ -2640,7 +2643,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         Candidatos: mora {selectedDayAgendaComposition.counts.mora}
                         {' · '}promesa vencida {selectedDayAgendaComposition.counts.overduePromise}
                         {' · '}reprogramación vencida {selectedDayAgendaComposition.counts.dueReschedule}
-                        {' · '}al día excluidos {selectedDayAgendaComposition.counts.positiveBalanceWithoutMora}
+                        {' · '}saldo pendiente sin mora {selectedDayAgendaComposition.counts.positiveBalanceWithoutMora}
                         . Excluidos: pagados o bloqueados {selectedDayAgendaComposition.counts.excludedPaid}
                         {' · '}saldo cero o desconocido {selectedDayAgendaComposition.counts.excludedZeroOrUnknownBalance}
                         {' · '}sin gestor {selectedDayAgendaComposition.counts.excludedNoManager}
