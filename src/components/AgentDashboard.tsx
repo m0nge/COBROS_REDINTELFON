@@ -95,6 +95,7 @@ interface AgentDashboardProps {
   agent: Agent;
   clients: Client[];
   onOpenGestionModal: (client: Client) => void;
+  onPortfolioRefreshRequest?: () => void;
   initialSelectedDayKey?: string;
   onSelectedDayChange?: (dateKey: string) => void;
   onEditSavedGestion?: (record: GestionAuditRecord, client: Client) => void;
@@ -159,6 +160,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   agent,
   clients,
   onOpenGestionModal,
+  onPortfolioRefreshRequest,
   initialSelectedDayKey,
   onSelectedDayChange,
   onEditSavedGestion,
@@ -169,6 +171,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   readOnly = false,
   dynamicFields = [],
 }) => {
+  const portfolioRefreshRequestRef = useRef(onPortfolioRefreshRequest);
+  portfolioRefreshRequestRef.current = onPortfolioRefreshRequest;
   const [activeTab, setActiveTab] = useState<'lista-gestion' | 'mi-cartera' | 'metricas'>('lista-gestion');
   const [now, setNow] = useState<Date>(() => new Date());
   const [initialSelectedDate] = useState(() => getInitialSelectedDateParts(initialSelectedDayKey));
@@ -293,6 +297,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     let requestInFlight = false;
     let refreshQueued = false;
     let refreshAgendaOnFirstLoad = true;
+    let portfolioRefreshRequested = false;
     confirmedMonthlySnapshotPeriodRef.current = '';
     setMonthlyStateLoadedForPeriod('');
     setMonthlyAssignedClientCodes([]);
@@ -391,6 +396,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               }
             : null,
         );
+        if (
+          !readOnly
+          && !portfolioRefreshRequested
+          && Number(rawRefreshSummary?.checked) > 0
+        ) {
+          portfolioRefreshRequested = true;
+          portfolioRefreshRequestRef.current?.();
+        }
         setMonthlyAgendaEligibleCodes(
           !agendaWarning && Array.isArray(payload.agendaEligibleCodes)
             ? payload.agendaEligibleCodes.map((code: unknown) => String(code || '').trim().toUpperCase()).filter(Boolean)

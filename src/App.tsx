@@ -1113,6 +1113,9 @@ export default function App() {
                     setSelectedClientForGestion(client);
                   }}
                   onEditSavedGestion={handleEditSavedGestion}
+                  onPortfolioRefreshRequest={() => {
+                    void loadCarteraData(currentCountry, { preserveExisting: true });
+                  }}
                   selectedRangeFilter={selectedRangeFilter}
                   onSelectRange={setSelectedRangeFilter}
                   activeModule={activeModule}
