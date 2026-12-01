@@ -16,6 +16,7 @@ import {
   filterAgendaSlotsByEligibleCodes,
   includeVerifiedOverduePromiseCandidates,
   keepEligibleAgendaFollowUps,
+  keepResolvedCodesWithoutOutstandingBalance,
   composeDailyAgenda,
   preserveCompletedDailySlots,
   selectDailyAgendaRefillCandidates,
@@ -944,4 +945,42 @@ test('keeps a completed or paid client in the original slot for that day', () =>
     'CL000004',
   ]);
   assert.equal(visible[0].turnNumber, 1);
+});
+
+test('a month marked resolved stays available while SAN still shows a positive balance', () => {
+  const kept = keepResolvedCodesWithoutOutstandingBalance(
+    ['cl-owes', 'CL-PAID', 'CL-UNKNOWN', 'CL-MISSING'],
+    [
+      { code: 'CL-OWES', debtVerified: true, totalDebt: 45.5 },
+      { code: 'CL-PAID', debtVerified: true, totalDebt: 0 },
+      { code: 'CL-UNKNOWN', debtVerified: false, totalDebt: 80 },
+    ],
+  );
+  assert.deepEqual(kept, ['CL-PAID', 'CL-UNKNOWN', 'CL-MISSING']);
+
+  const { selected, counts } = composeDailyAgenda(
+    Array.from({ length: 45 }, (_, index) => ({
+      code: `MORA${String(index + 1).padStart(2, '0')}`,
+      daysArrears: 90 - index,
+      debtVerified: true,
+      totalDebt: 100,
+      hasManager: true,
+    })),
+    {
+      target: 40,
+      overduePromiseCodes: [],
+      dueRescheduleCodes: [],
+      unavailableCodes: keepResolvedCodesWithoutOutstandingBalance(
+        Array.from({ length: 45 }, (_, index) => `MORA${String(index + 1).padStart(2, '0')}`),
+        Array.from({ length: 45 }, (_, index) => ({
+          code: `MORA${String(index + 1).padStart(2, '0')}`,
+          debtVerified: true,
+          totalDebt: 100,
+        })),
+      ),
+    },
+  );
+  assert.equal(selected.length, 40);
+  assert.equal(counts.excludedPaid, 0);
+  assert.equal(counts.mora, 45);
 });
