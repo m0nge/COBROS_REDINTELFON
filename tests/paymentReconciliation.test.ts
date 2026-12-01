@@ -490,3 +490,19 @@ test('does not publish a SAN mora snapshot when an unpaid invoice has no due dat
     { estado: 'PENDIENTE', valordoc: '100.00' },
   ], '2026-11-11'), null);
 });
+
+test('reads SAN balances with statuses outside the original list instead of marking the client unverified', () => {
+  const snapshot = summarizeSanPortfolioInvoices([
+    { estado: 'VENCIDA', valordoc: '$40.00', pago: '0.00', fechaEmision: '2026-09-01', fechavence: '2026-09-30' },
+    { estado: 'ABONADA', valordoc: '30.00', pago: '10.00', fechaEmision: '2026-10-01', fechavence: '2026-10-31' },
+    { estado: 'PAGADO', valordoc: '25.00', pago: '25.00', fechaEmision: '2026-08-01', fechavence: '2026-08-31' },
+  ], '2026-12-01');
+  assert.deepEqual(snapshot, { totalDebt: 60, daysArrears: 62, moraRange: '61-90' });
+});
+
+test('an invoice without issue date does not stop the month check for other invoices', () => {
+  assert.deepEqual(verifySanInvoicesForMonth([
+    { estado: 'PENDIENTE', valordoc: '50.00', fechavence: '2026-11-20' },
+    { estado: 'PENDIENTE', valordoc: '20.00', fechaEmision: '2026-12-01' },
+  ], '2026-12'), { status: 'unpaid', amount: 0 });
+});

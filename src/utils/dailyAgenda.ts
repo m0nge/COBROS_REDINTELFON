@@ -772,8 +772,9 @@ function normalizeAgendaCode(value: string): string {
 
 /**
  * Builds one day's unique agenda. Overdue promises, due reschedules and the
- * highest mora come first, followed by any other verified positive balance.
- * Paid, zero, unknown, unassigned and same-day duplicates stay out too.
+ * highest mora come first. A client who is current — no mora and none of those
+ * priorities — stays out, even with a verified balance. Paid, zero, unknown,
+ * unassigned and same-day duplicates stay out too.
  */
 export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
   clients: T[],
@@ -826,8 +827,12 @@ export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
     const overduePromise = overduePromiseCodes.has(client.code);
     const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
     const mora = !overduePromise && !dueReschedule && daysArrears > 0;
+    if (!overduePromise && !dueReschedule && !mora) {
+      counts.positiveBalanceWithoutMora += 1;
+      continue;
+    }
     if (
-      (mora || (!overduePromise && !dueReschedule))
+      mora
       && (client.debtVerified !== true || !Number.isFinite(balance) || balance <= 0)
     ) {
       counts.excludedZeroOrUnknownBalance += 1;
@@ -835,8 +840,7 @@ export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
     }
     if (overduePromise) counts.overduePromise += 1;
     else if (dueReschedule) counts.dueReschedule += 1;
-    else if (mora) counts.mora += 1;
-    else counts.positiveBalanceWithoutMora += 1;
+    else counts.mora += 1;
     eligible.push({
       ...client,
       daysArrears,

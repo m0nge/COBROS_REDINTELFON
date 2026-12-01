@@ -18,6 +18,9 @@ import {
 } from '../agendaEligibility.js';
 import { getGeneralPortfolioManagementBlockReason } from '../../src/utils/managementEligibility.js';
 
+const AGENDA_REFRESH_WAIT_MS = 20000;
+const agendaRefreshScans = new Map<string, ReturnType<typeof scanAssignedPortfolioBalances>>();
+
 function queryValue(value: unknown): string {
   return Array.isArray(value) ? String(value[0] || '') : String(value || '');
 }
@@ -442,7 +445,7 @@ export default async function handler(req: any, res: any) {
       try {
         const now = new Date();
         const verifiedAfter = new Date(now.getTime() - 36 * 60 * 60 * 1000).toISOString();
-        const retryAfter = new Date(now.getTime() - 6 * 60 * 60 * 1000).toISOString();
+        const retryAfter = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
         const { monthlyRows, clientRows } = await loadAgendaRefreshRows(
           country,
           elSalvadorMonthKey(now),
@@ -463,21 +466,40 @@ export default async function handler(req: any, res: any) {
           ? [...refreshPlan.codesToRefresh, ...refreshPlan.recentlyAttemptedCodes]
           : refreshPlan.codesToRefresh;
         if (codesToRefresh.length > 0) {
-          const refreshResult = await scanAssignedPortfolioBalances(
-            country,
-            new Set(codesToRefresh),
-          );
-          agendaRefreshSummary = {
-            attempted: codesToRefresh.length,
-            checked: refreshResult.checked,
-            unavailable: refreshResult.unavailable,
-            moraUpdated: refreshResult.moraUpdated,
-          };
-          if (
-            refreshResult.unavailable > 0
-            || refreshResult.moraUpdated < codesToRefresh.length
-          ) {
-            syncWarnings.push('AGENDA_SYNC:INCOMPLETE');
+          const refreshKey = `${country}:${inspectedAgentId || context.agent.id}`;
+          let scan = agendaRefreshScans.get(refreshKey);
+          if (!scan) {
+            scan = scanAssignedPortfolioBalances(country, new Set(codesToRefresh))
+              .finally(() => agendaRefreshScans.delete(refreshKey));
+            agendaRefreshScans.set(refreshKey, scan);
+          }
+          // A full portfolio scan against SAN can take minutes; answer with what is
+          // already verified and let the scan keep saving results in the background.
+          const refreshResult = await Promise.race([
+            scan,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), AGENDA_REFRESH_WAIT_MS)),
+          ]);
+          if (!refreshResult) {
+            syncWarnings.push('AGENDA_SYNC:IN_PROGRESS');
+            agendaRefreshSummary = {
+              attempted: codesToRefresh.length,
+              checked: 0,
+              unavailable: 0,
+              moraUpdated: 0,
+            };
+          } else {
+            agendaRefreshSummary = {
+              attempted: codesToRefresh.length,
+              checked: refreshResult.checked,
+              unavailable: refreshResult.unavailable,
+              moraUpdated: refreshResult.moraUpdated,
+            };
+            if (
+              refreshResult.unavailable > 0
+              || refreshResult.moraUpdated < codesToRefresh.length
+            ) {
+              syncWarnings.push('AGENDA_SYNC:INCOMPLETE');
+            }
           }
         }
       } catch {

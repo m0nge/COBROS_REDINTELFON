@@ -134,7 +134,9 @@ async function loadSanPortfolioSnapshots(
         !Number.isFinite(verifiedTime)
         || !Number.isFinite(clientUpdatedTime)
         || Date.now() - verifiedTime > 36 * 60 * 60 * 1000
-        || Math.abs(clientUpdatedTime - verifiedTime) > 5 * 60 * 1000
+        // Later writes (e.g. a gestión) also bump updated_at without touching
+        // the SAN balance; only a row older than the SAN check is stale.
+        || clientUpdatedTime < verifiedTime - 5 * 60 * 1000
       ) continue;
       snapshots.set(code, {
         daysArrears,

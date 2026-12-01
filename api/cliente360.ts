@@ -64,7 +64,7 @@ async function fetchSanSubEndpoint(endpoint: string, cliente: string, pais: stri
 
 function parseSanAmount(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  const normalized = String(value ?? '').trim().replace(/,/g, '');
+  const normalized = String(value ?? '').trim().replace(/,/g, '').replace(/[^\d.-]/g, '');
   if (!normalized) return null;
   const amount = Number(normalized);
   return Number.isFinite(amount) ? amount : null;
@@ -78,6 +78,10 @@ function normalizeSanInvoiceStatus(value: unknown): string {
     .toUpperCase()
     .replace(/\s+/g, ' ');
 }
+
+const OPEN_INVOICE_STATUS_PREFIXES = [
+  'PENDIENTE', 'POR PAGAR', 'NO PAGAD', 'UNPAID', 'OPEN', 'VENCID', 'ABIERT', 'EMITID', 'MOROS', 'ACTIV',
+];
 
 function isVoidedSanInvoiceStatus(status: string): boolean {
   return ['ANULADO', 'ANULADA', 'CANCELADO', 'CANCELADA'].includes(status);
@@ -223,13 +227,13 @@ export default async function handler(req: any, res: any) {
         totalEmitidasMonto += val;
       }
 
-      if (estado === 'PAGADO' || estado === 'PAGADA') {
+      if (estado === 'PAGADO' || estado === 'PAGADA' || estado === 'PAID') {
         saldoPendiente = 0;
         pagadasCount++;
         pagadasMonto += val ?? 0;
-      } else if (estado.startsWith('PENDIENTE') && val !== null) {
+      } else if (OPEN_INVOICE_STATUS_PREFIXES.some((prefix) => estado.startsWith(prefix)) && val !== null) {
         saldoPendiente = val;
-      } else if (estado.startsWith('PAGO PARCIAL') && val !== null) {
+      } else if (estado.includes('PARCIAL') && val !== null) {
         const pagado = parseSanAmount(f.pago);
         if (pagado === null) {
           invoiceBalancesComplete = false;
@@ -242,7 +246,18 @@ export default async function handler(req: any, res: any) {
           }
         }
       } else {
-        invoiceBalancesComplete = false;
+        // Unlisted SAN status: use the invoice's own amount and payment.
+        const pagado = parseSanAmount(f.pago);
+        if (val === null || pagado === null) {
+          invoiceBalancesComplete = false;
+        } else {
+          const remaining = Math.max(0, val - pagado);
+          saldoPendiente = Math.round(remaining * 100) <= 1 ? 0 : remaining;
+          if (saldoPendiente <= 0.01) {
+            pagadasCount++;
+            pagadasMonto += val;
+          }
+        }
       }
 
       if (saldoPendiente !== null && saldoPendiente > 0.01) {
