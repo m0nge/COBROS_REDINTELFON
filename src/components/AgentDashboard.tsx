@@ -26,6 +26,7 @@ import {
   filterAgendaSlotsByEligibleCodes,
   includeVerifiedOverduePromiseCandidates,
   keepEligibleAgendaFollowUps,
+  keepResolvedCodesWithoutOutstandingBalance,
   preserveCompletedDailySlots,
   selectDailyAgendaRefillCandidates,
 } from '../utils/dailyAgenda';
@@ -553,6 +554,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     }
   }, [activeModule]);
 
+  const effectiveMonthlyResolvedCodes = useMemo(
+    () => keepResolvedCodesWithoutOutstandingBalance(
+      monthlyResolvedCodes,
+      clients.filter((client) => client.country === currentCountry),
+    ),
+    [monthlyResolvedCodes, clients, currentCountry],
+  );
+
   // Filter clients assigned to this agent and matching active filters (only active clients)
   const assignedCodeSet = new Set(monthlyAssignedClientCodes);
   const agentClients = clients
@@ -580,7 +589,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           }
         : client;
       if (!monthlyStateLoaded) return currentClient;
-      const isResolvedForMonth = monthlyResolvedCodes.includes(client.code);
+      const isResolvedForMonth = effectiveMonthlyResolvedCodes.includes(client.code);
       if (isResolvedForMonth) return { ...currentClient, state: 'Resuelto' as ManagementState };
       return currentClient.state === 'Resuelto'
         ? { ...currentClient, state: 'Pendiente' as ManagementState }
@@ -730,10 +739,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     if (!existing || recordTimestamp >= existingTimestamp) latestManagementByClient.set(key, record);
   });
   const resolvedClientCodesThisMonth = useMemo(() => buildFutureAgendaUnavailableCodes(
-    [...monthlyResolvedCodes, ...previousMonthPaidCodes],
+    [...effectiveMonthlyResolvedCodes, ...previousMonthPaidCodes],
     agendaManagementRecords,
     selectedMonthKey,
-  ), [agendaManagementRecords, selectedMonthKey, monthlyResolvedCodes, previousMonthPaidCodes]);
+  ), [agendaManagementRecords, selectedMonthKey, effectiveMonthlyResolvedCodes, previousMonthPaidCodes]);
   const completedDailySlotKeys = useMemo(() => {
     const keys = new Set<string>();
     agentAuditRecords.forEach((record) => {
@@ -802,7 +811,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
   const prioritizedClients = useMemo(() => {
     const monthlyResolvedSet = new Set(
-      monthlyResolvedCodes.map((code) => String(code || '').trim().toUpperCase()),
+      effectiveMonthlyResolvedCodes.map((code) => String(code || '').trim().toUpperCase()),
     );
     return [...authoritativeAgentClients].sort((a, b) => {
       // A monthly payment resolution must not change the client's original
@@ -826,7 +835,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       return (b.totalDebt || 0) - (a.totalDebt || 0)
         || a.code.trim().toUpperCase().localeCompare(b.code.trim().toUpperCase());
     });
-  }, [authoritativeAgentClients, monthlyResolvedCodes]);
+  }, [authoritativeAgentClients, effectiveMonthlyResolvedCodes]);
 
   // The same fixed portfolio is planned against whichever month the user selects.
   const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();

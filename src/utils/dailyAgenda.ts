@@ -165,6 +165,29 @@ export interface LateMonthFollowUpOptions {
 }
 
 /**
+ * A month can be marked resolved only because SAN has no invoice issued in it
+ * yet (e.g. on day 1). A client whose SAN balance is still positive still owes
+ * and must stay available to the agenda.
+ */
+export function keepResolvedCodesWithoutOutstandingBalance(
+  resolvedCodes: Iterable<string>,
+  clients: Iterable<{ code: string; debtVerified?: boolean; totalDebt?: number | null }>,
+): string[] {
+  const owingCodes = new Set(
+    [...clients]
+      .filter((client) =>
+        client.debtVerified === true
+        && Number.isFinite(Number(client.totalDebt))
+        && Number(client.totalDebt) > 0
+      )
+      .map((client) => String(client.code || '').trim().toUpperCase()),
+  );
+  return [...resolvedCodes].filter((code) =>
+    !owingCodes.has(String(code || '').trim().toUpperCase())
+  );
+}
+
+/**
  * Promise records are completed for their own date, not resolved for the month.
  * Keep them eligible for future follow-ups; only monthly-resolved clients and
  * valid payment records should be unavailable to future pending agendas.
