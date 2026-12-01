@@ -58,6 +58,8 @@ import { sanitizeTelephoneNumber } from '../utils/phone';
 import { requiresPbxCallSelection } from '../utils/pbxManagement';
 import { normalizeToBusinessDay } from '../utils/moraLogic';
 import {
+  filterTelegestionTipifications,
+  gestionFieldsForTipification,
   isPaidTipificationCode,
   isPromiseTipificationCode,
   TELEGESTION_TIPIFICATIONS,
@@ -373,6 +375,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           : ''
   );
   const [agreement, setAgreement] = useState<string>(initialAgreement);
+  const [tipificationQuery, setTipificationQuery] = useState('');
   const [tipificationCode, setTipificationCode] = useState(
     String(existingValues.sanTipificationCode || '')
   );
@@ -1066,33 +1069,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     }
   };
 
-  const setAgreementDecision = (decision: 'Sí' | 'No') => {
-    setIsPaymentOutcome(false);
-    const nextAgreement = decision === 'Sí' ? 'Promesa de Pago' : 'Sin Acuerdo';
-    setSuccessfulContact(decision);
-    setAgreement(nextAgreement);
-    setPaymentReceiptFile(null);
-    setDynamicValues((previous) => ({
-      ...previous,
-      contacto_exitoso: decision,
-      acuerdo: nextAgreement,
-      paymentOutcome: undefined,
-    }));
-  };
-
-  const setPaymentDecision = () => {
-    setIsPaymentOutcome(true);
-    setSuccessfulContact('Sí');
-    setAgreement('Pago realizado');
-    setPaymentDate(getElSalvadorDateKey());
-    setDynamicValues((previous) => ({
-      ...previous,
-      contacto_exitoso: 'Sí',
-      acuerdo: 'Pago realizado',
-      paymentOutcome: 'payment_received',
-    }));
-  };
-
   const selectManagementChannel = (channel: string) => {
     setManagementType(channel);
     const tipoField = activeFields.find(
@@ -1140,13 +1116,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     return value === undefined || value === null || value === '';
   });
 
-  const isUnifiedFlow = !existingRecord;
-  const isPromiseTipification = isUnifiedFlow && isPromiseTipificationCode(tipificationCode);
-  const isPaidTipification = isUnifiedFlow && isPaidTipificationCode(tipificationCode);
-  const isRescheduleTipification = isUnifiedFlow
-    && Boolean(tipificationCode)
-    && !isPromiseTipification
-    && !isPaidTipification;
+  const isUnifiedFlow = true;
+  const tipificationFields = gestionFieldsForTipification(tipificationCode);
+  const isPromiseTipification = Boolean(tipificationFields?.promise);
+  const isPaidTipification = Boolean(tipificationFields?.payment);
+  const isRescheduleTipification = Boolean(tipificationFields?.reschedule);
   const isPromiseAgreement = isUnifiedFlow
     ? isPromiseTipification
     : agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas';
@@ -1726,6 +1700,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         if (!response.ok || !payload.success || payload.id !== existingRecord.id) {
           throw new Error(payload.message || 'El servidor no confirmó la actualización de esta gestión.');
         }
+        makeSyncStatus = payload.makeSync?.status;
       } else if (isPaymentOutcome) {
         const response = await authenticatedApiFetch('/api/cartera?action=pago-realizado', {
           method: 'POST',
@@ -3106,11 +3081,19 @@ export const GestionModal: React.FC<GestionModalProps> = ({
               <span className="text-[11px] text-slate-400">Bitácora Oficial de Cobranza</span>
             </div>
 
-            {!existingRecord && (
+            {(
               <div className="space-y-2 rounded-xl border border-violet-700/40 bg-violet-950/15 p-4">
                 <label className="block text-xs font-semibold text-slate-200">
                   Tipo de gestión / tipificación SAN <span className="text-red-400">*</span>
                 </label>
+                <input
+                  type="search"
+                  value={tipificationQuery}
+                  onChange={(event) => setTipificationQuery(event.target.value)}
+                  placeholder="Buscar por código o descripción"
+                  aria-label="Buscar tipificación SAN"
+                  className="w-full rounded-xl glass-input px-3 py-2 text-sm"
+                />
                 <select
                   value={tipificationCode}
                   onChange={(event) => handleTipificationChange(event.target.value)}
@@ -3118,11 +3101,18 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   aria-label="Tipo de gestión SAN"
                 >
                   <option value="">Selecciona una tipificación</option>
-                  {TELEGESTION_TIPIFICATIONS.map(({ code, label }) => (
+                  {filterTelegestionTipifications(tipificationQuery).map(({ code, label }) => (
                     <option key={code} value={code} disabled={hidePaymentOptions && isPaidTipificationCode(code)}>
                       {code} — {label}
                     </option>
                   ))}
+                  {tipificationCode
+                    && !filterTelegestionTipifications(tipificationQuery).some((option) => option.code === tipificationCode)
+                    && (
+                      <option value={tipificationCode}>
+                        {tipificationCode} — {TELEGESTION_TIPIFICATIONS.find((option) => option.code === tipificationCode)?.label}
+                      </option>
+                    )}
                 </select>
                 {tipificationCode && (
                   <div className="grid grid-cols-1 gap-2 text-[11px] text-slate-300 sm:grid-cols-2">
@@ -3576,59 +3566,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             )}
 
             <div className="space-y-4 border-t border-slate-800/80 pt-4">
-            {existingRecord ? (
-            <div className="space-y-4 border-t border-slate-800/80 pt-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-slate-300">
-                    Resultado de la gestión <span className="text-red-400">*</span>
-                  </label>
-                  <div className={`grid grid-cols-1 gap-2 ${canRecordPaid ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-                    {([
-                      { value: 'Sí' as const, label: 'Sí, hubo acuerdo' },
-                      { value: 'No' as const, label: 'No, reprogramar' },
-                    ]).map((option) => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        onClick={() => setAgreementDecision(option.value)}
-                        className={`rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
-                          !isPaymentOutcome && successfulContact === option.value
-                            ? option.value === 'Sí'
-                              ? 'border-emerald-500 bg-emerald-600/20 text-emerald-200'
-                              : 'border-amber-500 bg-amber-600/20 text-amber-200'
-                            : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                    {canRecordPaid && (
-                      <button
-                        type="button"
-                        onClick={setPaymentDecision}
-                        className={`rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
-                          isPaymentOutcome
-                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
-                            : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        Pago realizado
-                      </button>
-                    )}
-                  </div>
-                  {canRecordPaid && (
-                    <p className="mt-1 text-[10px] text-emerald-300">
-                      Registra el monto que reportó el cliente y adjunta su comprobante.
-                    </p>
-                  )}
-                  {!isUnifiedFlow && savedManagementChannel === 'WhatsApp' && successfulContact === 'Sí' && !isPaymentOutcome && (
-                    <p className="mt-1 rounded-lg border border-emerald-800/60 bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-200">
-                      Esta gestión se guardará como contacto exitoso por WhatsApp con el mismo formulario de promesa que una llamada.
-                    </p>
-                  )}
-                </div>
-            </div>
-            ) : (
               <div className="space-y-2 border-t border-slate-800/80 pt-4">
                 <label className="block text-xs font-semibold text-slate-300">
                   Gestionado <span className="text-red-400">*</span>
@@ -3651,7 +3588,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   Las promesas y pagos cumplidos se registran como gestionados; las demás tipificaciones permiten elegirlo.
                 </p>
               </div>
-            )}
 
                 {isPaymentOutcome ? (
                   <div className="space-y-4">
@@ -3727,7 +3663,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                       />
                     </div>
                   </div>
-                ) : (isUnifiedFlow ? isPromiseTipification : successfulContact === 'Sí') ? (
+                ) : isPromiseTipification ? (
                   <div className="space-y-4">
                     {isPromiseAgreement && (
                       <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 p-4 space-y-3">
@@ -3915,7 +3851,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     </div>
                     )}
                   </div>
-                ) : successfulContact ? (
+                ) : isRescheduleTipification ? (
                   <div className="rounded-xl border border-amber-700/40 bg-amber-950/20 p-4 space-y-3">
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-300">

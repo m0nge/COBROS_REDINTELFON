@@ -712,3 +712,133 @@ export function selectDailyAgendaRefillCandidates<T extends DailyAgendaCandidate
 
   return selected;
 }
+
+export interface DailyAgendaCompositionClient {
+  code: string;
+  daysArrears?: number;
+  totalDebt?: number | null;
+  debtVerified?: boolean;
+  hasManager?: boolean;
+}
+
+export interface DailyAgendaCompositionOptions {
+  target: number;
+  overduePromiseCodes: Iterable<string>;
+  dueRescheduleCodes: Iterable<string>;
+  unavailableCodes: Iterable<string>;
+}
+
+export interface DailyAgendaCompositionCounts {
+  mora: number;
+  overduePromise: number;
+  dueReschedule: number;
+  positiveBalanceWithoutMora: number;
+  excludedPaid: number;
+  excludedZeroOrUnknownBalance: number;
+  excludedNoManager: number;
+  excludedDuplicate: number;
+  eligible: number;
+  selected: number;
+  shortfall: number;
+  target: number;
+}
+
+function normalizeAgendaCode(value: string): string {
+  return String(value || '').trim().toUpperCase();
+}
+
+/**
+ * Builds one day's unique agenda. Overdue promises, due reschedules and the
+ * highest mora come first. A client who is current — no mora and none of those
+ * priorities — stays out, even with a verified balance. Paid, zero, unknown,
+ * unassigned and same-day duplicates stay out too.
+ */
+export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
+  clients: T[],
+  options: DailyAgendaCompositionOptions,
+): { selected: T[]; counts: DailyAgendaCompositionCounts } {
+  const target = Math.max(0, options.target);
+  const overduePromiseCodes = new Set([...options.overduePromiseCodes].map(normalizeAgendaCode));
+  const dueRescheduleCodes = new Set([...options.dueRescheduleCodes].map(normalizeAgendaCode));
+  const unavailableCodes = new Set([...options.unavailableCodes].map(normalizeAgendaCode));
+  const counts: DailyAgendaCompositionCounts = {
+    mora: 0,
+    overduePromise: 0,
+    dueReschedule: 0,
+    positiveBalanceWithoutMora: 0,
+    excludedPaid: 0,
+    excludedZeroOrUnknownBalance: 0,
+    excludedNoManager: 0,
+    excludedDuplicate: 0,
+    eligible: 0,
+    selected: 0,
+    shortfall: target,
+    target,
+  };
+
+  const unique: T[] = [];
+  const seen = new Set<string>();
+  for (const client of clients) {
+    const code = normalizeAgendaCode(client.code);
+    if (!code) continue;
+    if (seen.has(code)) {
+      counts.excludedDuplicate += 1;
+      continue;
+    }
+    seen.add(code);
+    unique.push({ ...client, code });
+  }
+
+  const eligible: Array<T & { rank: number }> = [];
+  for (const client of unique) {
+    if (client.hasManager === false) {
+      counts.excludedNoManager += 1;
+      continue;
+    }
+    if (unavailableCodes.has(client.code)) {
+      counts.excludedPaid += 1;
+      continue;
+    }
+    const balance = Number(client.totalDebt);
+    const daysArrears = Number(client.daysArrears) || 0;
+    const overduePromise = overduePromiseCodes.has(client.code);
+    const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
+    const mora = !overduePromise && !dueReschedule && daysArrears > 0;
+    if (!overduePromise && !dueReschedule && !mora) {
+      counts.positiveBalanceWithoutMora += 1;
+      continue;
+    }
+    if (
+      mora
+      && (client.debtVerified !== true || !Number.isFinite(balance) || balance <= 0)
+    ) {
+      counts.excludedZeroOrUnknownBalance += 1;
+      continue;
+    }
+    if (overduePromise) counts.overduePromise += 1;
+    else if (dueReschedule) counts.dueReschedule += 1;
+    else counts.mora += 1;
+    eligible.push({
+      ...client,
+      daysArrears,
+      rank: overduePromise ? 0 : dueReschedule ? 1 : mora ? 2 : 3,
+    });
+  }
+
+  eligible.sort((left, right) =>
+    left.rank - right.rank
+    || (Number(right.daysArrears) || 0) - (Number(left.daysArrears) || 0)
+    || (Number(right.totalDebt) || 0) - (Number(left.totalDebt) || 0)
+    || left.code.localeCompare(right.code)
+  );
+
+  const selected = eligible.slice(0, target).map((client) => {
+    const { rank, ...rest } = client;
+    void rank;
+    return rest as unknown as T;
+  });
+  counts.eligible = eligible.length;
+  counts.selected = selected.length;
+  counts.shortfall = Math.max(0, target - selected.length);
+  return { selected, counts };
+}

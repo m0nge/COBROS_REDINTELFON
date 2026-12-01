@@ -16,6 +16,7 @@ import {
   filterAgendaSlotsByEligibleCodes,
   includeVerifiedOverduePromiseCandidates,
   keepEligibleAgendaFollowUps,
+  composeDailyAgenda,
   preserveCompletedDailySlots,
   selectDailyAgendaRefillCandidates,
 } from '../src/utils/dailyAgenda.ts';
@@ -415,6 +416,93 @@ function options(overrides: Partial<Parameters<typeof selectDailyAgendaRefillCan
     ...overrides,
   };
 }
+
+test('26 mora clients stay and 14 current balances do not fill the agenda', () => {
+  const priority = Array.from({ length: 26 }, (_, index) => ({
+    code: `MORA${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 120 - index,
+    debtVerified: true,
+    totalDebt: 500 - index,
+    hasManager: true,
+  }));
+  const fillers = Array.from({ length: 14 }, (_, index) => ({
+    code: `SALDO${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 0,
+    debtVerified: true,
+    totalDebt: 40 - index,
+    hasManager: true,
+  }));
+  const excluded = [
+    { code: 'PAGADO', daysArrears: 80, debtVerified: true, totalDebt: 90, hasManager: true },
+    { code: 'CERO', daysArrears: 10, debtVerified: true, totalDebt: 0, hasManager: true },
+    { code: 'DESCONOCIDO', daysArrears: 15, debtVerified: false, totalDebt: 70, hasManager: true },
+    { code: 'SIN-GESTOR', daysArrears: 40, debtVerified: true, totalDebt: 60, hasManager: false },
+    { code: 'mora01', daysArrears: 1, debtVerified: true, totalDebt: 10, hasManager: true },
+  ];
+  const { selected, counts } = composeDailyAgenda(
+    [...priority, ...fillers, ...excluded],
+    {
+      target: 40,
+      overduePromiseCodes: ['MORA01'],
+      dueRescheduleCodes: ['MORA02'],
+      unavailableCodes: ['PAGADO'],
+    },
+  );
+
+  assert.equal(selected.length, 26);
+  assert.equal(new Set(selected.map((client) => client.code)).size, 26);
+  assert.deepEqual(selected.slice(0, 2).map((client) => client.code), ['MORA01', 'MORA02']);
+  assert.deepEqual(
+    selected.slice(2).map((client) => client.code),
+    priority.slice(2).map((client) => client.code),
+  );
+  assert.equal(selected.some((client) => client.code.startsWith('SALDO')), false);
+  assert.equal(counts.overduePromise, 1);
+  assert.equal(counts.dueReschedule, 1);
+  assert.equal(counts.mora, 24);
+  assert.equal(counts.positiveBalanceWithoutMora, 14);
+  assert.equal(counts.eligible, 26);
+  assert.equal(counts.excludedPaid, 1);
+  assert.equal(counts.excludedZeroOrUnknownBalance, 2);
+  assert.equal(counts.excludedNoManager, 1);
+  assert.equal(counts.excludedDuplicate, 1);
+  assert.equal(counts.shortfall, 14);
+});
+
+test('a current client enters only as an overdue promise or a due reschedule', () => {
+  const { selected, counts } = composeDailyAgenda([
+    { code: 'ALDIA', daysArrears: 0, debtVerified: true, totalDebt: 80, hasManager: true },
+    { code: 'PROMESA', daysArrears: 0, debtVerified: true, totalDebt: 10, hasManager: true },
+    { code: 'REPROG', daysArrears: 0, debtVerified: false, totalDebt: 0, hasManager: true },
+    { code: 'MORA', daysArrears: 5, debtVerified: true, totalDebt: 20, hasManager: true },
+  ], {
+    target: 40,
+    overduePromiseCodes: ['PROMESA'],
+    dueRescheduleCodes: ['REPROG'],
+    unavailableCodes: [],
+  });
+
+  assert.deepEqual(selected.map((client) => client.code), ['PROMESA', 'REPROG', 'MORA']);
+  assert.equal(counts.positiveBalanceWithoutMora, 1);
+  assert.equal(counts.shortfall, 37);
+});
+
+test('reports the shortfall instead of inventing clients when fewer than 40 are eligible', () => {
+  const { selected, counts } = composeDailyAgenda([
+    { code: 'MORA', daysArrears: 12, debtVerified: true, totalDebt: 20, hasManager: true },
+    { code: 'CERO', daysArrears: 0, debtVerified: true, totalDebt: 0, hasManager: true },
+  ], {
+    target: 40,
+    overduePromiseCodes: [],
+    dueRescheduleCodes: [],
+    unavailableCodes: [],
+  });
+
+  assert.deepEqual(selected.map((client) => client.code), ['MORA']);
+  assert.equal(counts.mora, 1);
+  assert.equal(counts.eligible, 1);
+  assert.equal(counts.shortfall, 39);
+});
 
 test('fills a 40-client day from verified positive balances only', () => {
   const portfolio = [

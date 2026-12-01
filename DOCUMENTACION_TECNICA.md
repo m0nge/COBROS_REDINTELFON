@@ -184,7 +184,7 @@ NODE_ENV=production
 PORT=3000
 
 # Claves de integración SAP ERP y SAN 360
-SAP_API_KEY=fdf0cb340b00402c00a057b0f67c00a3
+SAP_API_KEY=
 
 # Credenciales de Supabase
 VITE_SUPABASE_URL=https://xgbgyjdojbomkwkuhqpi.supabase.co

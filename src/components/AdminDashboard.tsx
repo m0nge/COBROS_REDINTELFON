@@ -995,7 +995,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed max-w-3xl">
-                Cada agente puede tener hasta <strong>40 gestiones asignadas por día hábil</strong> del día 1 al 21. Si la cartera elegible ofrece menos trabajo, el 100% se calcula sobre lo realmente asignado. Del día 22 al cierre solo se muestran promesas vencidas verificadas como impagas.
+                Cada agente puede tener hasta <strong>40 gestiones asignadas por día hábil</strong>, también después del día 21, solo con sus clientes. Primero van la mora más alta, las promesas vencidas y las reprogramaciones cuya fecha ya llegó. Quien está al día, sin mora y sin esas prioridades, no entra. Si hay menos de 40 elegibles, se muestra el faltante y no se duplican clientes.
               </p>
             </div>
 

@@ -470,10 +470,14 @@ let syncLog: string[] = ['Sistema iniciado. Esperando primera sincronización.']
 // Manual agent-to-clients assignments store
 let manualAgentAssignments: Record<string, { agentName: string; clientCodes: string[] }> = {};
 
-const SAP_API_KEY = process.env.SAP_API_KEY || 'fdf0cb340b00402c00a057b0f67c00a3';
+const SAP_API_KEY = process.env.SAP_API_KEY || '';
 const SAN_API_KEY = process.env.SAN_API_KEY || '';
 
 async function fetchAndEnrichCountry(pais: 'SV' | 'GT') {
+  if (!SAP_API_KEY) {
+    console.warn(`SAP_NOT_CONFIGURED for ${pais}`);
+    return [];
+  }
   const sapUrl = `https://sapapi.red.com.sv/api/Cliente/clienteasignado?var_pais=${pais}`;
   try {
     const controller = new AbortController();

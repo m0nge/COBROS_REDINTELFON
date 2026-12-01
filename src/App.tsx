@@ -789,9 +789,9 @@ export default function App() {
     setIsEscalatedAdminManagement(false);
     window.dispatchEvent(new Event('red-cobranza:audit-sync-complete'));
     if (makeSyncStatus === 'saved') {
-      showToast(`✓ Gestión guardada en Tus Gestiones y enviada a Make para SAN: ${clientCode}.`);
+      showToast(`✓ Gestión guardada para ${clientCode}. Make aceptó el envío; eso no confirma que SAN ya la registró.`);
     } else if (makeSyncStatus === 'failed') {
-      showToast(`✓ Gestión guardada en Tus Gestiones para ${clientCode}; no se confirmó el envío externo.`);
+      showToast(`✓ Gestión guardada para ${clientCode}. El envío a Make falló o quedó pendiente; la gestión no se perdió.`);
     } else if (makeSyncStatus === 'skipped' && updatedRecord?.state === 'Reprogramado') {
       showToast(`✓ Reprogramación guardada en Tus Gestiones para el cliente ${clientCode}.`);
     } else {

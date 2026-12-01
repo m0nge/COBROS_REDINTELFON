@@ -72,6 +72,9 @@ function makeRequestFetch(recordOwnerId = 'agent-1') {
     if (url.pathname.endsWith('/rest/v1/rpc/update_management_record')) {
       return Response.json(RECORD_ID);
     }
+    if (method === 'PATCH' && url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      return new Response(null, { status: 204 });
+    }
     throw new Error(`Unexpected request ${method} ${url.pathname}`);
   }) as typeof fetch;
   return { fakeFetch, requests };
@@ -107,13 +110,17 @@ test('updates the authorized existing management row through one atomic database
           scheduledForDate: '2026-11-13',
           periodMonth: '2026-11',
           contactChannel: 'WhatsApp',
+          sanTipificationCode: '200',
         },
         validacion_exitosa: true,
       },
     }, response);
 
     assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.body, { success: true, id: RECORD_ID });
+    assert.equal(response.body?.success, true);
+    assert.equal(response.body?.id, RECORD_ID);
+    assert.equal(response.body?.makeSync?.status, 'failed');
+    assert.equal(response.body?.makeSync?.reason, 'missing_configuration');
     const rpc = requests.find((request) => request.path === 'rpc/update_management_record');
     assert.ok(rpc);
     assert.equal(rpc.method, 'POST');
@@ -124,7 +131,8 @@ test('updates the authorized existing management row through one atomic database
     assert.equal(rpc.body?.p_fecha_limite_pago, '2026-11-13');
     assert.equal(rpc.body?.p_valores_dinamicos.scheduledForDate, '2026-11-13');
     assert.equal(rpc.body?.p_valores_dinamicos.localAuditId, 'audit-original');
-    assert.equal(requests.filter((request) => request.method === 'PATCH').length, 0);
+    assert.equal(rpc.body?.p_valores_dinamicos.sanTipificationCode, '200');
+    assert.equal(requests.filter((request) => request.method === 'PATCH').length, 1);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
@@ -163,6 +171,7 @@ test('rejects a promise in the next month without calling the update RPC', async
           scheduledForDate: '2026-11-13',
           periodMonth: '2026-11',
           contactChannel: 'WhatsApp',
+          sanTipificationCode: '200',
         },
         validacion_exitosa: true,
       },
@@ -217,6 +226,7 @@ test('allows an existing management to be rescheduled into the following month',
           scheduledForDate: `${currentMonthKey}-15`,
           periodMonth: currentMonthKey,
           rescheduleDate: nextDate,
+          sanTipificationCode: '100',
         },
         validacion_exitosa: true,
       },
@@ -259,7 +269,11 @@ test('rejects editing a management owned by another agent', async () => {
         fecha_limite_pago: '2026-11-10',
         monto_comprometido: 125,
         observaciones: 'Cambio no autorizado.',
-        valores_dinamicos: { scheduledForDate: '2026-11-05', periodMonth: '2026-11' },
+        valores_dinamicos: {
+          scheduledForDate: '2026-11-05',
+          periodMonth: '2026-11',
+          sanTipificationCode: '200',
+        },
       },
     }, response);
 

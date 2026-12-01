@@ -18,6 +18,12 @@ import {
   isNewDateWithinCurrentManagementMonth,
   isValidFutureRescheduleDate,
 } from '../managementDates.js';
+import { buildMakeTelegestionPayload, sendMakeTelegestion } from '../makeTelegestion.js';
+import {
+  isKnownTelegestionTipification,
+  isPaidTipificationCode,
+  isPromiseTipificationCode,
+} from '../../shared/telegestion.js';
 
 type Country = 'SV' | 'GT';
 
@@ -157,9 +163,24 @@ export default async function handler(req: any, res: any) {
     if (observations.length > 5000) {
       return res.status(400).json({ success: false, error: 'OBSERVATIONS_TOO_LONG' });
     }
+    const tipificationCode = text(submittedValues?.sanTipificationCode, 8);
+    if (!isKnownTelegestionTipification(tipificationCode)) {
+      return res.status(422).json({ success: false, error: 'INVALID_TIPIFICATION' });
+    }
+    const expectsPromise = isPromiseTipificationCode(tipificationCode);
+    const expectsPaid = isPaidTipificationCode(tipificationCode);
+    if (
+      expectsPromise !== isPromiseAgreement
+      || expectsPaid !== (agreement === 'Pago realizado')
+    ) {
+      return res.status(422).json({ success: false, error: 'TIPIFICATION_RESULT_MISMATCH' });
+    }
+    if (!expectsPromise && !expectsPaid && !validDate(submittedValues?.rescheduleDate)) {
+      return res.status(422).json({ success: false, error: 'TIPIFICATION_RESCHEDULE_REQUIRED' });
+    }
 
     const existingParams = new URLSearchParams({
-      select: 'id,agente_id,cliente_id,acuerdo,fecha_limite_pago,valores_dinamicos,clientes!inner(codigo,pais),agentes!inner(email,extension_pbx)',
+      select: 'id,agente_id,cliente_id,acuerdo,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais,nombre,correo),agentes!inner(email,extension_pbx)',
       id: `eq.${recordId}`,
       limit: '1',
     });
@@ -398,7 +419,55 @@ export default async function handler(req: any, res: any) {
       throw new ApiAuthError('El servidor no confirmó la actualización de la gestión.', 502, 'MANAGEMENT_UPDATE_NOT_CONFIRMED');
     }
 
-    return res.status(200).json({ success: true, id: savedId });
+    const clientName = text(client?.nombre, 200);
+    const startedAt = text(oldValues.makeStartedAt, 40)
+      || text(existing.created_at, 40)
+      || `${scheduledForDate}T16:00:00.000Z`;
+    const makeInput = {
+      clientCode,
+      clientName,
+      country,
+      username: text(savedAgent?.email, 200) || text(context.agent.email, 200) || text(context.agent.nombre, 200),
+      timestamp: startedAt,
+      tipificationCode,
+      managed: contact === 'Si' ? 'S' : 'N',
+      comment: observations,
+      promiseDate: expectsPromise ? deadlineDate || undefined : undefined,
+      promiseAmount: expectsPromise ? amount : 0,
+      rescheduleDate: !expectsPromise && !expectsPaid ? text(values.rescheduleDate, 10) : undefined,
+      paymentDate: expectsPaid ? text(values.paymentDate, 10) : undefined,
+      paymentAmount: expectsPaid ? Number(values.paymentAmount) : 0,
+      email1: text(values.correo1, 320) || text(client?.correo, 320) || null,
+      email2: text(values.correo2, 320) || null,
+      contactPhone: text(values.contactPhone, 80) || text(values.numero_contacto, 80) || null,
+    };
+    const payload = buildMakeTelegestionPayload(makeInput);
+    const fingerprint = payload ? JSON.stringify(payload) : '';
+    const alreadyDelivered = Boolean(
+      payload
+      && text(oldValues.makeSyncStatus, 20) === 'saved'
+      && text(oldValues.makePayloadFingerprint, 4000) === fingerprint
+    );
+    const makeSync = alreadyDelivered
+      ? { status: 'saved' as const }
+      : payload
+        ? await sendMakeTelegestion(makeInput)
+        : { status: 'failed' as const, reason: 'invalid_payload' as const };
+    values.makeStartedAt = startedAt;
+    values.makePayloadFingerprint = fingerprint;
+    values.makeSyncStatus = makeSync.status;
+    try {
+      await supabaseRestRequest(`bitacora_gestiones?id=eq.${recordId}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ valores_dinamicos: values }),
+      }, context);
+    } catch {
+      // The management row is already saved. A missed status write can be
+      // repaired on the next edit; it must not discard the gestión.
+    }
+
+    return res.status(200).json({ success: true, id: savedId, makeSync });
   } catch (error) {
     return respondAuthError(res, error);
   }

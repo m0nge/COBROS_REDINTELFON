@@ -26,7 +26,7 @@ export const TELEGESTION_TIPIFICATIONS = [
   { code: '206', label: 'PAGO PARCIAL' },
   { code: '413', label: 'PAGO REALIZADO' },
   { code: '205', label: 'PAGO TELEFONICO' },
-  { code: '410', label: 'PENDIENTE FIRMA CONTRATO -GOB-' },
+  { code: '410', label: 'PENDIENTE FIRMA CONTRATO    -GOB-' },
   { code: '212', label: 'PENDIENTE PAGO DE QUEDAN' },
   { code: '210', label: 'PENDIENTE TRAMITE ORDEN DE COMPRA' },
   { code: '407', label: 'PROBLEMA ECONOMICO' },
@@ -62,4 +62,30 @@ export function getTelegestionTipificationLabel(code: string): string {
 
 export function isKnownTelegestionTipification(code: string): boolean {
   return TELEGESTION_TIPIFICATIONS.some((option) => option.code === code);
+}
+
+export function filterTelegestionTipifications(query: string) {
+  const term = query.trim().toLocaleLowerCase();
+  if (!term) return [...TELEGESTION_TIPIFICATIONS];
+  return TELEGESTION_TIPIFICATIONS.filter((option) =>
+    option.code.includes(term) || option.label.toLocaleLowerCase().includes(term),
+  );
+}
+
+export interface GestionFormFields {
+  promise: boolean;
+  payment: boolean;
+  reschedule: boolean;
+}
+
+/**
+ * Create and edit use the same fields. Only 202 and 209 collect a paid amount
+ * and a receipt; 200, 207 and 214 collect a promise; every other real code
+ * collects a reschedule date and a comment.
+ */
+export function gestionFieldsForTipification(code: string): GestionFormFields | null {
+  if (!isKnownTelegestionTipification(code)) return null;
+  if (isPromiseTipificationCode(code)) return { promise: true, payment: false, reschedule: false };
+  if (isPaidTipificationCode(code)) return { promise: false, payment: true, reschedule: false };
+  return { promise: false, payment: false, reschedule: true };
 }

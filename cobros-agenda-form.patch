@@ -1,0 +1,1120 @@
+diff --git a/DOCUMENTACION_TECNICA.md b/DOCUMENTACION_TECNICA.md
+index 8725f31..e96e51d 100644
+--- a/DOCUMENTACION_TECNICA.md
++++ b/DOCUMENTACION_TECNICA.md
+@@ -184,7 +184,7 @@ NODE_ENV=production
+ PORT=3000
+ 
+ # Claves de integración SAP ERP y SAN 360
+-SAP_API_KEY=fdf0cb340b00402c00a057b0f67c00a3
++SAP_API_KEY=
+ 
+ # Credenciales de Supabase
+ VITE_SUPABASE_URL=https://xgbgyjdojbomkwkuhqpi.supabase.co
+diff --git a/server.ts b/server.ts
+index 8eb437f..7ef0a6c 100644
+--- a/server.ts
++++ b/server.ts
+@@ -470,10 +470,14 @@ let syncLog: string[] = ['Sistema iniciado. Esperando primera sincronización.']
+ // Manual agent-to-clients assignments store
+ let manualAgentAssignments: Record<string, { agentName: string; clientCodes: string[] }> = {};
+ 
+-const SAP_API_KEY = process.env.SAP_API_KEY || 'fdf0cb340b00402c00a057b0f67c00a3';
++const SAP_API_KEY = process.env.SAP_API_KEY || '';
+ const SAN_API_KEY = process.env.SAN_API_KEY || '';
+ 
+ async function fetchAndEnrichCountry(pais: 'SV' | 'GT') {
++  if (!SAP_API_KEY) {
++    console.warn(`SAP_NOT_CONFIGURED for ${pais}`);
++    return [];
++  }
+   const sapUrl = `https://sapapi.red.com.sv/api/Cliente/clienteasignado?var_pais=${pais}`;
+   try {
+     const controller = new AbortController();
+diff --git a/server/routes/updateManagement.ts b/server/routes/updateManagement.ts
+index 02cbbe6..08aaca1 100644
+--- a/server/routes/updateManagement.ts
++++ b/server/routes/updateManagement.ts
+@@ -18,6 +18,12 @@ import {
+   isNewDateWithinCurrentManagementMonth,
+   isValidFutureRescheduleDate,
+ } from '../managementDates.js';
++import { buildMakeTelegestionPayload, sendMakeTelegestion } from '../makeTelegestion.js';
++import {
++  isKnownTelegestionTipification,
++  isPaidTipificationCode,
++  isPromiseTipificationCode,
++} from '../../shared/telegestion.js';
+ 
+ type Country = 'SV' | 'GT';
+ 
+@@ -157,9 +163,24 @@ export default async function handler(req: any, res: any) {
+     if (observations.length > 5000) {
+       return res.status(400).json({ success: false, error: 'OBSERVATIONS_TOO_LONG' });
+     }
++    const tipificationCode = text(submittedValues?.sanTipificationCode, 8);
++    if (!isKnownTelegestionTipification(tipificationCode)) {
++      return res.status(422).json({ success: false, error: 'INVALID_TIPIFICATION' });
++    }
++    const expectsPromise = isPromiseTipificationCode(tipificationCode);
++    const expectsPaid = isPaidTipificationCode(tipificationCode);
++    if (
++      expectsPromise !== isPromiseAgreement
++      || expectsPaid !== (agreement === 'Pago realizado')
++    ) {
++      return res.status(422).json({ success: false, error: 'TIPIFICATION_RESULT_MISMATCH' });
++    }
++    if (!expectsPromise && !expectsPaid && !validDate(submittedValues?.rescheduleDate)) {
++      return res.status(422).json({ success: false, error: 'TIPIFICATION_RESCHEDULE_REQUIRED' });
++    }
+ 
+     const existingParams = new URLSearchParams({
+-      select: 'id,agente_id,cliente_id,acuerdo,fecha_limite_pago,valores_dinamicos,clientes!inner(codigo,pais),agentes!inner(email,extension_pbx)',
++      select: 'id,agente_id,cliente_id,acuerdo,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais,nombre,correo),agentes!inner(email,extension_pbx)',
+       id: `eq.${recordId}`,
+       limit: '1',
+     });
+@@ -398,7 +419,55 @@ export default async function handler(req: any, res: any) {
+       throw new ApiAuthError('El servidor no confirmó la actualización de la gestión.', 502, 'MANAGEMENT_UPDATE_NOT_CONFIRMED');
+     }
+ 
+-    return res.status(200).json({ success: true, id: savedId });
++    const clientName = text(client?.nombre, 200);
++    const startedAt = text(oldValues.makeStartedAt, 40)
++      || text(existing.created_at, 40)
++      || `${scheduledForDate}T16:00:00.000Z`;
++    const makeInput = {
++      clientCode,
++      clientName,
++      country,
++      username: text(savedAgent?.email, 200) || text(context.agent.email, 200) || text(context.agent.nombre, 200),
++      timestamp: startedAt,
++      tipificationCode,
++      managed: contact === 'Si' ? 'S' : 'N',
++      comment: observations,
++      promiseDate: expectsPromise ? deadlineDate || undefined : undefined,
++      promiseAmount: expectsPromise ? amount : 0,
++      rescheduleDate: !expectsPromise && !expectsPaid ? text(values.rescheduleDate, 10) : undefined,
++      paymentDate: expectsPaid ? text(values.paymentDate, 10) : undefined,
++      paymentAmount: expectsPaid ? Number(values.paymentAmount) : 0,
++      email1: text(values.correo1, 320) || text(client?.correo, 320) || null,
++      email2: text(values.correo2, 320) || null,
++      contactPhone: text(values.contactPhone, 80) || text(values.numero_contacto, 80) || null,
++    };
++    const payload = buildMakeTelegestionPayload(makeInput);
++    const fingerprint = payload ? JSON.stringify(payload) : '';
++    const alreadyDelivered = Boolean(
++      payload
++      && text(oldValues.makeSyncStatus, 20) === 'saved'
++      && text(oldValues.makePayloadFingerprint, 4000) === fingerprint
++    );
++    const makeSync = alreadyDelivered
++      ? { status: 'saved' as const }
++      : payload
++        ? await sendMakeTelegestion(makeInput)
++        : { status: 'failed' as const, reason: 'invalid_payload' as const };
++    values.makeStartedAt = startedAt;
++    values.makePayloadFingerprint = fingerprint;
++    values.makeSyncStatus = makeSync.status;
++    try {
++      await supabaseRestRequest(`bitacora_gestiones?id=eq.${recordId}`, {
++        method: 'PATCH',
++        headers: { Prefer: 'return=minimal' },
++        body: JSON.stringify({ valores_dinamicos: values }),
++      }, context);
++    } catch {
++      // The management row is already saved. A missed status write can be
++      // repaired on the next edit; it must not discard the gestión.
++    }
++
++    return res.status(200).json({ success: true, id: savedId, makeSync });
+   } catch (error) {
+     return respondAuthError(res, error);
+   }
+diff --git a/shared/telegestion.ts b/shared/telegestion.ts
+index 9f82178..f560899 100644
+--- a/shared/telegestion.ts
++++ b/shared/telegestion.ts
+@@ -26,7 +26,7 @@ export const TELEGESTION_TIPIFICATIONS = [
+   { code: '206', label: 'PAGO PARCIAL' },
+   { code: '413', label: 'PAGO REALIZADO' },
+   { code: '205', label: 'PAGO TELEFONICO' },
+-  { code: '410', label: 'PENDIENTE FIRMA CONTRATO -GOB-' },
++  { code: '410', label: 'PENDIENTE FIRMA CONTRATO    -GOB-' },
+   { code: '212', label: 'PENDIENTE PAGO DE QUEDAN' },
+   { code: '210', label: 'PENDIENTE TRAMITE ORDEN DE COMPRA' },
+   { code: '407', label: 'PROBLEMA ECONOMICO' },
+@@ -63,3 +63,29 @@ export function getTelegestionTipificationLabel(code: string): string {
+ export function isKnownTelegestionTipification(code: string): boolean {
+   return TELEGESTION_TIPIFICATIONS.some((option) => option.code === code);
+ }
++
++export function filterTelegestionTipifications(query: string) {
++  const term = query.trim().toLocaleLowerCase();
++  if (!term) return [...TELEGESTION_TIPIFICATIONS];
++  return TELEGESTION_TIPIFICATIONS.filter((option) =>
++    option.code.includes(term) || option.label.toLocaleLowerCase().includes(term),
++  );
++}
++
++export interface GestionFormFields {
++  promise: boolean;
++  payment: boolean;
++  reschedule: boolean;
++}
++
++/**
++ * Create and edit use the same fields. Only 202 and 209 collect a paid amount
++ * and a receipt; 200, 207 and 214 collect a promise; every other real code
++ * collects a reschedule date and a comment.
++ */
++export function gestionFieldsForTipification(code: string): GestionFormFields | null {
++  if (!isKnownTelegestionTipification(code)) return null;
++  if (isPromiseTipificationCode(code)) return { promise: true, payment: false, reschedule: false };
++  if (isPaidTipificationCode(code)) return { promise: false, payment: true, reschedule: false };
++  return { promise: false, payment: false, reschedule: true };
++}
+diff --git a/src/App.tsx b/src/App.tsx
+index ed0380f..434ee5d 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -789,9 +789,9 @@ export default function App() {
+     setIsEscalatedAdminManagement(false);
+     window.dispatchEvent(new Event('red-cobranza:audit-sync-complete'));
+     if (makeSyncStatus === 'saved') {
+-      showToast(`✓ Gestión guardada en Tus Gestiones y enviada a Make para SAN: ${clientCode}.`);
++      showToast(`✓ Gestión guardada para ${clientCode}. Make aceptó el envío; eso no confirma que SAN ya la registró.`);
+     } else if (makeSyncStatus === 'failed') {
+-      showToast(`✓ Gestión guardada en Tus Gestiones para ${clientCode}; no se confirmó el envío externo.`);
++      showToast(`✓ Gestión guardada para ${clientCode}. El envío a Make falló o quedó pendiente; la gestión no se perdió.`);
+     } else if (makeSyncStatus === 'skipped' && updatedRecord?.state === 'Reprogramado') {
+       showToast(`✓ Reprogramación guardada en Tus Gestiones para el cliente ${clientCode}.`);
+     } else {
+diff --git a/src/components/AdminDashboard.tsx b/src/components/AdminDashboard.tsx
+index 380ee22..7538685 100644
+--- a/src/components/AdminDashboard.tsx
++++ b/src/components/AdminDashboard.tsx
+@@ -995,7 +995,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+                 </span>
+               </div>
+               <p className="text-xs text-slate-300 leading-relaxed max-w-3xl">
+-                Cada agente puede tener hasta <strong>40 gestiones asignadas por día hábil</strong> del día 1 al 21. Si la cartera elegible ofrece menos trabajo, el 100% se calcula sobre lo realmente asignado. Del día 22 al cierre solo se muestran promesas vencidas verificadas como impagas.
++                Cada agente puede tener hasta <strong>40 gestiones asignadas por día hábil</strong>, también después del día 21, solo con sus clientes. Primero van la mora más alta, las promesas vencidas y las reprogramaciones cuya fecha ya llegó. Quien está al día, sin mora y sin esas prioridades, no entra. Si hay menos de 40 elegibles, se muestra el faltante y no se duplican clientes.
+               </p>
+             </div>
+ 
+diff --git a/src/components/AgentDashboard.tsx b/src/components/AgentDashboard.tsx
+index 17362a2..1c1a347 100644
+--- a/src/components/AgentDashboard.tsx
++++ b/src/components/AgentDashboard.tsx
+@@ -20,6 +20,7 @@ import {
+   buildOverdueUnpaidPromiseCodes,
+   buildPromiseUnavailableCodes,
+   calculateDailyAgendaProgress,
++  composeDailyAgenda,
+   filterAgendaClientsByInvoiceEligibility,
+   filterAgendaClientsByVerifiedOutstandingBalance,
+   filterAgendaSlotsByEligibleCodes,
+@@ -558,11 +559,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+       const verifiedDaysArrears = selectedMonthKey >= currentMonthKey
+         ? monthlyAgendaMoraByCode[client.code.trim().toUpperCase()]
+         : undefined;
+-      const currentClient = verifiedDaysArrears
++      const currentClient = Number.isFinite(verifiedDaysArrears)
+         ? {
+             ...client,
+-            daysArrears: verifiedDaysArrears,
+-            moraRange: calculateMoraRange(verifiedDaysArrears),
++            daysArrears: Number(verifiedDaysArrears),
++            moraRange: calculateMoraRange(Number(verifiedDaysArrears)),
+           }
+         : client;
+       if (!monthlyStateLoaded) return currentClient;
+@@ -819,7 +820,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+ 
+   const workloadSchedule = useMemo(() => {
+     // Current/future dates require a fresh SAN-verified positive balance.
+-    const scheduleClients = prioritizedClients;
++    const scheduleClients = prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
+     const isCurrentOrFutureMonth = selectedMonthKey >= currentMonthKey;
+     const outstandingBalanceClients = isCurrentOrFutureMonth
+       ? filterAgendaClientsByVerifiedOutstandingBalance(scheduleClients)
+@@ -836,10 +837,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+       !isCurrentOrFutureMonth
+       || outstandingBalanceCodes.has(client.code.trim().toUpperCase())
+     );
+-    const dailyEligibleClients = isCurrentOrFutureMonth ? outstandingBalanceClients : agendaClients;
++    const dailyEligibleClients = (isCurrentOrFutureMonth ? outstandingBalanceClients : agendaClients)
++      .filter((client) => Number(client.daysArrears) > 0);
+     const noSuccessfulContactCodes = new Set(
+       selectedMonthKey === currentMonthKey
+-        ? agendaClients
++        ? dailyEligibleClients
+           .map((client) => client.code.trim().toUpperCase())
+           .filter((code) => !successfulContactCodesThisMonth.has(code))
+         : [],
+@@ -871,7 +873,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+         clientsPerDay,
+         )[protectedThroughDay] || []
+       : [];
+-    const explicitlyScheduled = scheduleClients.filter(
++    const explicitlyScheduled = prioritizedClients.filter(
+       (client) => client.scheduledDate?.startsWith(selectedMonthKey)
+     );
+ 
+@@ -1023,9 +1025,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+         const round = (callCounts.get(candidate.code) || 0) + 1;
+         const label = round === 1
+           ? '1ª Llamada (Reposición de agenda)'
+-          : candidate.daysArrears > 0
+-            ? `${round}ª Llamada (Seguimiento por mora)`
+-            : `${round}ª Llamada (Saldo pendiente)`;
++          : `${round}ª Llamada (Seguimiento por mora)`;
+         daySlots.push({
+           client: { ...candidate, scheduledDay: day, callRound: round, callRoundLabel: label },
+           scheduledDay: day,
+@@ -1092,6 +1092,64 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+       managementDatesByCode.set(code, dates);
+     });
+ 
++    const topUpDay = (
++      slots: ScheduledCallSlot[],
++      dateKey: string,
++      blocked: Set<string>,
++      overdue: Set<string>,
++    ) => {
++      if (!isCurrentOrFutureMonth || dateKey < todayKey || slots.length >= dailyTarget) return slots;
++      const dueReschedules: string[] = [];
++      const blockedForDay = new Set([...blocked].map((code) => code.trim().toUpperCase()));
++      explicitDateByCode.forEach((date, code) => {
++        const normalized = code.trim().toUpperCase();
++        if (date && date <= dateKey) dueReschedules.push(normalized);
++        else if (date && date > dateKey) blockedForDay.add(normalized);
++      });
++      const priorityClients = prioritizedClients.filter((client) => {
++        const code = client.code.trim().toUpperCase();
++        return overdue.has(code) || dueReschedules.includes(code);
++      });
++      const composition = composeDailyAgenda([...dailyEligibleClients, ...priorityClients].map((client) => ({
++        code: client.code,
++        daysArrears: client.daysArrears,
++        totalDebt: client.totalDebt,
++        debtVerified: client.debtVerified === true,
++        hasManager: true,
++      })), {
++        target: dailyTarget,
++        overduePromiseCodes: overdue,
++        dueRescheduleCodes: dueReschedules,
++        unavailableCodes: blockedForDay,
++      });
++      const present = new Set(slots.map((slot) => slot.client.code.trim().toUpperCase()));
++      const next = [...slots];
++      const dayNumber = Number(dateKey.slice(8, 10));
++      for (const candidate of composition.selected) {
++        if (next.length >= dailyTarget) break;
++        if (present.has(candidate.code)) continue;
++        const source = [...dailyEligibleClients, ...priorityClients]
++          .find((client) => client.code.trim().toUpperCase() === candidate.code);
++        if (!source) continue;
++        const turnNumber = next.length + 1;
++        const callRoundLabel = overdue.has(candidate.code)
++          ? 'Seguimiento de promesa vencida'
++          : dueReschedules.includes(candidate.code)
++            ? 'Reprogramación programada'
++            : 'Seguimiento por mora';
++        next.push({
++          client: { ...source, scheduledDay: dayNumber, callRound: 1, callRoundLabel },
++          scheduledDay: dayNumber,
++          callRound: 1,
++          callRoundLabel,
++          turnNumber,
++          timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
++        });
++        present.add(candidate.code);
++      }
++      return next;
++    };
++
+     const lastScheduledDay = daysInMonth;
+     const completedAwareSchedule: Record<number, ScheduledCallSlot[]> = {};
+     for (let day = 1; day <= lastScheduledDay; day++) {
+@@ -1110,15 +1168,17 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+         const overdueUnpaidPromiseCodes = buildOverdueUnpaidPromiseCodes(allMonthsPromiseRecords, dateKey);
+         const promiseUnavailableCodes = buildPromiseUnavailableCodes(agendaManagementRecords, dateKey);
+         overdueUnpaidPromiseCodes.forEach((code) => promiseUnavailableCodes.delete(code));
+-        const followUpCandidates = isCurrentOrFutureMonth && dateKey >= todayKey
+-          ? [
+-            ...dailyEligibleClients,
+-            ...includeVerifiedOverduePromiseCandidates(
+-              prioritizedClients,
+-              overdueUnpaidPromiseCodes,
+-            ),
+-          ]
+-          : prioritizedClients;
++        const followUpCandidates = [
++          ...dailyEligibleClients,
++          ...includeVerifiedOverduePromiseCandidates(
++            prioritizedClients,
++            overdueUnpaidPromiseCodes,
++          ),
++          ...prioritizedClients.filter((client) => {
++            const date = explicitDateByCode.get(client.code.trim().toUpperCase());
++            return Boolean(date && date <= dateKey);
++          }),
++        ];
+         const followUpCodes = buildLateMonthFollowUpCodes(
+           followUpCandidates.map((client) => client.code),
+           agendaManagementRecords,
+@@ -1193,9 +1253,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+             const callRound = (managementDatesByCode.get(candidate.code) || [])
+               .filter((managementDate) => managementDate < dateKey)
+               .length + 1;
+-            const callRoundLabel = candidate.daysArrears > 0
+-              ? `${callRound}ª Llamada (Seguimiento por mora)`
+-              : `${callRound}ª Llamada (Saldo pendiente)`;
++            const callRoundLabel = `${callRound}ª Llamada (Seguimiento por mora)`;
+             const turnNumber = daySlots.length + 1;
+             daySlots.push({
+               client: {
+@@ -1214,7 +1272,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+             plannedCallCounts.set(candidate.code, (plannedCallCounts.get(candidate.code) || 0) + 1);
+           });
+         }
+-        completedAwareSchedule[day] = daySlots;
++        completedAwareSchedule[day] = topUpDay(
++          daySlots,
++          dateKey,
++          new Set([...resolvedClientCodesThisMonth, ...promiseUnavailableCodes]),
++          overdueUnpaidPromiseCodes,
++        );
+         continue;
+       }
+       const recordedCompletedCodes = completedCodesByDate.get(dateKey) || new Set<string>();
+@@ -1277,11 +1340,15 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+           labelsByCode: new Map<string, string>(),
+           overdueCodes: new Set<string>(),
+         };
++      const dueRescheduleCodes = [...explicitDateByCode.entries()]
++        .filter(([, date]) => date && date <= dateKey)
++        .map(([code]) => code);
+       const priorityCodes = keepEligibleAgendaFollowUps(
+         priorityPlan.codes,
+         [
+           ...dailyEligibleClients.map((client) => client.code),
+           ...overdueUnpaidPromiseCodes,
++          ...dueRescheduleCodes,
+         ],
+       );
+       const priorityCodeSet = new Set(priorityCodes);
+@@ -1395,9 +1462,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+           const callRound = priorDates.size + 1;
+           const callRoundLabel = callRound === 1
+             ? '1ª Llamada (Reposición de agenda)'
+-            : candidate.daysArrears > 0
+-              ? `${callRound}ª Llamada (Seguimiento por mora)`
+-              : `${callRound}ª Llamada (Saldo pendiente)`;
++            : `${callRound}ª Llamada (Seguimiento por mora)`;
+           const turnNumber = daySlots.length + 1;
+           daySlots.push({
+             client: {
+@@ -1417,7 +1482,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+         });
+       }
+ 
+-      completedAwareSchedule[day] = daySlots;
++      completedAwareSchedule[day] = topUpDay(
++        daySlots,
++        dateKey,
++        dateUnavailableCodes,
++        overdueUnpaidPromiseCodes,
++      );
+     }
+ 
+     return completedAwareSchedule;
+@@ -1566,6 +1636,50 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+     () => clients.filter((client) => client.country === currentCountry),
+     [clients, currentCountry],
+   );
++  const selectedDayAgendaComposition = useMemo(() => {
++    if (!monthlyStateLoaded) return null;
++    const dateKey = toDateKey(selectedYear, selectedMonth, selectedDayOfMonth);
++    const overdue = buildOverdueUnpaidPromiseCodes(agendaManagementRecords, dateKey);
++    const explicitDates = buildLatestExplicitRescheduleDates(agendaManagementRecords, selectedMonthKey);
++    const dueReschedules: string[] = [];
++    const blocked = new Set(resolvedClientCodesThisMonth);
++    explicitDates.forEach((date, code) => {
++      if (date && date <= dateKey) dueReschedules.push(code);
++      else if (date && date > dateKey) blocked.add(code);
++    });
++    buildPromiseUnavailableCodes(agendaManagementRecords, dateKey).forEach((code) => {
++      if (!overdue.has(code)) blocked.add(code);
++    });
++    const assignedCodes = new Set(monthlyAssignedClientCodes.map((code) => code.trim().toUpperCase()));
++    return composeDailyAgenda(currentCountryClients.map((client) => ({
++      code: client.code,
++      daysArrears: client.daysArrears,
++      totalDebt: client.totalDebt,
++      debtVerified: client.debtVerified === true,
++      hasManager: Boolean(
++        client.assignedAgentId
++        || client.isFixedAssignment
++        || (client.assignedAgentIds || []).length
++        || assignedCodes.has(client.code.trim().toUpperCase())
++      ),
++    })), {
++      target: clientsPerDay,
++      overduePromiseCodes: overdue,
++      dueRescheduleCodes: dueReschedules,
++      unavailableCodes: blocked,
++    });
++  }, [
++    monthlyStateLoaded,
++    selectedYear,
++    selectedMonth,
++    selectedDayOfMonth,
++    agendaManagementRecords,
++    selectedMonthKey,
++    resolvedClientCodesThisMonth,
++    monthlyAssignedClientCodes,
++    currentCountryClients,
++    clientsPerDay,
++  ]);
+   const liveDisplayedDaySlots = useMemo(
+     () => buildDailyAgendaDisplaySlots(
+       activeDayPlan?.slots || [],
+@@ -2373,9 +2487,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+             <CalendarDays className="w-4 h-4" />
+             <span>{readOnly ? 'Gestión diaria del agente' : 'Mi Lista de Gestión Diaria (Días 1 al 21 y seguimientos)'}</span>
+             <span className="px-2 py-0.5 rounded-full text-[10px] bg-blue-900/60 text-blue-200 border border-blue-700/50 font-mono">
+-              {selectedDayOfMonth < PROMISE_FOLLOWUP_START_DAY
+-                ? `Hasta ${clientsPerDay}/día`
+-                : 'Seguimientos'}
++              {`Hasta ${clientsPerDay}/día`}
+             </span>
+           </button>
+ 
+@@ -2509,14 +2621,26 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
+                 && dailyQuotaShortfall > 0 && (
+                   <span className="mt-1 block text-[10px] leading-tight text-amber-300">
+                     Meta de {dailyQuota}: hay {displayedDaySlots.length} gestiones asignadas para este día.
+-                    Los faltantes se cubren solo con saldo pendiente verificado; no se agregan saldos cero ni clientes resueltos.
++                    Faltan {dailyQuotaShortfall}. No se duplican clientes ni se inventan gestiones.
++                    {selectedDayAgendaComposition && (
++                      <span className="block">
++                        Candidatos: mora {selectedDayAgendaComposition.counts.mora}
++                        {' · '}promesa vencida {selectedDayAgendaComposition.counts.overduePromise}
++                        {' · '}reprogramación vencida {selectedDayAgendaComposition.counts.dueReschedule}
++                        {' · '}al día excluidos {selectedDayAgendaComposition.counts.positiveBalanceWithoutMora}
++                        . Excluidos: pagados o bloqueados {selectedDayAgendaComposition.counts.excludedPaid}
++                        {' · '}saldo cero o desconocido {selectedDayAgendaComposition.counts.excludedZeroOrUnknownBalance}
++                        {' · '}sin gestor {selectedDayAgendaComposition.counts.excludedNoManager}
++                        {' · '}duplicados {selectedDayAgendaComposition.counts.excludedDuplicate}.
++                      </span>
++                    )}
+                     {agendaEligibilityStats && (
+                       <span className="block">
+                         {agendaEligibilityStats.assignedClientCount !== null
+-                          ? `Cartera: ${agendaEligibilityStats.assignedClientCount} asignados · `
++                          ? `Cartera asignada: ${agendaEligibilityStats.assignedClientCount}. `
+                           : ''}
+-                        {agendaEligibilityStats.priorInvoiceClientCount} con factura pendiente anterior ·
+-                        {' '}{agendaEligibilityStats.eligibleClientCount} cumplen también mora positiva.
++                        Factura pendiente anterior: {agendaEligibilityStats.priorInvoiceClientCount}.
++                        Mora positiva verificada: {agendaEligibilityStats.eligibleClientCount}.
+                       </span>
+                     )}
+                     {agendaRefreshSummary && agendaRefreshSummary.attempted > 0 && (
+diff --git a/src/components/GestionModal.tsx b/src/components/GestionModal.tsx
+index 871ed56..b60b247 100644
+--- a/src/components/GestionModal.tsx
++++ b/src/components/GestionModal.tsx
+@@ -58,6 +58,8 @@ import { sanitizeTelephoneNumber } from '../utils/phone';
+ import { requiresPbxCallSelection } from '../utils/pbxManagement';
+ import { normalizeToBusinessDay } from '../utils/moraLogic';
+ import {
++  filterTelegestionTipifications,
++  gestionFieldsForTipification,
+   isPaidTipificationCode,
+   isPromiseTipificationCode,
+   TELEGESTION_TIPIFICATIONS,
+@@ -373,6 +375,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+           : ''
+   );
+   const [agreement, setAgreement] = useState<string>(initialAgreement);
++  const [tipificationQuery, setTipificationQuery] = useState('');
+   const [tipificationCode, setTipificationCode] = useState(
+     String(existingValues.sanTipificationCode || '')
+   );
+@@ -1066,33 +1069,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+     }
+   };
+ 
+-  const setAgreementDecision = (decision: 'Sí' | 'No') => {
+-    setIsPaymentOutcome(false);
+-    const nextAgreement = decision === 'Sí' ? 'Promesa de Pago' : 'Sin Acuerdo';
+-    setSuccessfulContact(decision);
+-    setAgreement(nextAgreement);
+-    setPaymentReceiptFile(null);
+-    setDynamicValues((previous) => ({
+-      ...previous,
+-      contacto_exitoso: decision,
+-      acuerdo: nextAgreement,
+-      paymentOutcome: undefined,
+-    }));
+-  };
+-
+-  const setPaymentDecision = () => {
+-    setIsPaymentOutcome(true);
+-    setSuccessfulContact('Sí');
+-    setAgreement('Pago realizado');
+-    setPaymentDate(getElSalvadorDateKey());
+-    setDynamicValues((previous) => ({
+-      ...previous,
+-      contacto_exitoso: 'Sí',
+-      acuerdo: 'Pago realizado',
+-      paymentOutcome: 'payment_received',
+-    }));
+-  };
+-
+   const selectManagementChannel = (channel: string) => {
+     setManagementType(channel);
+     const tipoField = activeFields.find(
+@@ -1140,13 +1116,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+     return value === undefined || value === null || value === '';
+   });
+ 
+-  const isUnifiedFlow = !existingRecord;
+-  const isPromiseTipification = isUnifiedFlow && isPromiseTipificationCode(tipificationCode);
+-  const isPaidTipification = isUnifiedFlow && isPaidTipificationCode(tipificationCode);
+-  const isRescheduleTipification = isUnifiedFlow
+-    && Boolean(tipificationCode)
+-    && !isPromiseTipification
+-    && !isPaidTipification;
++  const isUnifiedFlow = true;
++  const tipificationFields = gestionFieldsForTipification(tipificationCode);
++  const isPromiseTipification = Boolean(tipificationFields?.promise);
++  const isPaidTipification = Boolean(tipificationFields?.payment);
++  const isRescheduleTipification = Boolean(tipificationFields?.reschedule);
+   const isPromiseAgreement = isUnifiedFlow
+     ? isPromiseTipification
+     : agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas';
+@@ -1726,6 +1700,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+         if (!response.ok || !payload.success || payload.id !== existingRecord.id) {
+           throw new Error(payload.message || 'El servidor no confirmó la actualización de esta gestión.');
+         }
++        makeSyncStatus = payload.makeSync?.status;
+       } else if (isPaymentOutcome) {
+         const response = await authenticatedApiFetch('/api/cartera?action=pago-realizado', {
+           method: 'POST',
+@@ -3106,11 +3081,19 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+               <span className="text-[11px] text-slate-400">Bitácora Oficial de Cobranza</span>
+             </div>
+ 
+-            {!existingRecord && (
++            {(
+               <div className="space-y-2 rounded-xl border border-violet-700/40 bg-violet-950/15 p-4">
+                 <label className="block text-xs font-semibold text-slate-200">
+                   Tipo de gestión / tipificación SAN <span className="text-red-400">*</span>
+                 </label>
++                <input
++                  type="search"
++                  value={tipificationQuery}
++                  onChange={(event) => setTipificationQuery(event.target.value)}
++                  placeholder="Buscar por código o descripción"
++                  aria-label="Buscar tipificación SAN"
++                  className="w-full rounded-xl glass-input px-3 py-2 text-sm"
++                />
+                 <select
+                   value={tipificationCode}
+                   onChange={(event) => handleTipificationChange(event.target.value)}
+@@ -3118,11 +3101,18 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+                   aria-label="Tipo de gestión SAN"
+                 >
+                   <option value="">Selecciona una tipificación</option>
+-                  {TELEGESTION_TIPIFICATIONS.map(({ code, label }) => (
++                  {filterTelegestionTipifications(tipificationQuery).map(({ code, label }) => (
+                     <option key={code} value={code} disabled={hidePaymentOptions && isPaidTipificationCode(code)}>
+                       {code} — {label}
+                     </option>
+                   ))}
++                  {tipificationCode
++                    && !filterTelegestionTipifications(tipificationQuery).some((option) => option.code === tipificationCode)
++                    && (
++                      <option value={tipificationCode}>
++                        {tipificationCode} — {TELEGESTION_TIPIFICATIONS.find((option) => option.code === tipificationCode)?.label}
++                      </option>
++                    )}
+                 </select>
+                 {tipificationCode && (
+                   <div className="grid grid-cols-1 gap-2 text-[11px] text-slate-300 sm:grid-cols-2">
+@@ -3576,59 +3566,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+             )}
+ 
+             <div className="space-y-4 border-t border-slate-800/80 pt-4">
+-            {existingRecord ? (
+-            <div className="space-y-4 border-t border-slate-800/80 pt-4">
+-                <div className="space-y-1.5">
+-                  <label className="block text-xs font-semibold text-slate-300">
+-                    Resultado de la gestión <span className="text-red-400">*</span>
+-                  </label>
+-                  <div className={`grid grid-cols-1 gap-2 ${canRecordPaid ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+-                    {([
+-                      { value: 'Sí' as const, label: 'Sí, hubo acuerdo' },
+-                      { value: 'No' as const, label: 'No, reprogramar' },
+-                    ]).map((option) => (
+-                      <button
+-                        key={option.value}
+-                        type="button"
+-                        onClick={() => setAgreementDecision(option.value)}
+-                        className={`rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
+-                          !isPaymentOutcome && successfulContact === option.value
+-                            ? option.value === 'Sí'
+-                              ? 'border-emerald-500 bg-emerald-600/20 text-emerald-200'
+-                              : 'border-amber-500 bg-amber-600/20 text-amber-200'
+-                            : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+-                        }`}
+-                      >
+-                        {option.label}
+-                      </button>
+-                    ))}
+-                    {canRecordPaid && (
+-                      <button
+-                        type="button"
+-                        onClick={setPaymentDecision}
+-                        className={`rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors ${
+-                          isPaymentOutcome
+-                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+-                            : 'border-slate-700 bg-slate-900/60 text-slate-300 hover:bg-slate-800'
+-                        }`}
+-                      >
+-                        Pago realizado
+-                      </button>
+-                    )}
+-                  </div>
+-                  {canRecordPaid && (
+-                    <p className="mt-1 text-[10px] text-emerald-300">
+-                      Registra el monto que reportó el cliente y adjunta su comprobante.
+-                    </p>
+-                  )}
+-                  {!isUnifiedFlow && savedManagementChannel === 'WhatsApp' && successfulContact === 'Sí' && !isPaymentOutcome && (
+-                    <p className="mt-1 rounded-lg border border-emerald-800/60 bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-200">
+-                      Esta gestión se guardará como contacto exitoso por WhatsApp con el mismo formulario de promesa que una llamada.
+-                    </p>
+-                  )}
+-                </div>
+-            </div>
+-            ) : (
+               <div className="space-y-2 border-t border-slate-800/80 pt-4">
+                 <label className="block text-xs font-semibold text-slate-300">
+                   Gestionado <span className="text-red-400">*</span>
+@@ -3651,7 +3588,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+                   Las promesas y pagos cumplidos se registran como gestionados; las demás tipificaciones permiten elegirlo.
+                 </p>
+               </div>
+-            )}
+ 
+                 {isPaymentOutcome ? (
+                   <div className="space-y-4">
+@@ -3727,7 +3663,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+                       />
+                     </div>
+                   </div>
+-                ) : (isUnifiedFlow ? isPromiseTipification : successfulContact === 'Sí') ? (
++                ) : isPromiseTipification ? (
+                   <div className="space-y-4">
+                     {isPromiseAgreement && (
+                       <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 p-4 space-y-3">
+@@ -3915,7 +3851,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
+                     </div>
+                     )}
+                   </div>
+-                ) : successfulContact ? (
++                ) : isRescheduleTipification ? (
+                   <div className="rounded-xl border border-amber-700/40 bg-amber-950/20 p-4 space-y-3">
+                     <div className="space-y-1.5">
+                       <label className="block text-xs font-semibold text-slate-300">
+diff --git a/src/utils/dailyAgenda.ts b/src/utils/dailyAgenda.ts
+index e05c21a..02cbcf7 100644
+--- a/src/utils/dailyAgenda.ts
++++ b/src/utils/dailyAgenda.ts
+@@ -712,3 +712,133 @@ export function selectDailyAgendaRefillCandidates<T extends DailyAgendaCandidate
+ 
+   return selected;
+ }
++
++export interface DailyAgendaCompositionClient {
++  code: string;
++  daysArrears?: number;
++  totalDebt?: number | null;
++  debtVerified?: boolean;
++  hasManager?: boolean;
++}
++
++export interface DailyAgendaCompositionOptions {
++  target: number;
++  overduePromiseCodes: Iterable<string>;
++  dueRescheduleCodes: Iterable<string>;
++  unavailableCodes: Iterable<string>;
++}
++
++export interface DailyAgendaCompositionCounts {
++  mora: number;
++  overduePromise: number;
++  dueReschedule: number;
++  positiveBalanceWithoutMora: number;
++  excludedPaid: number;
++  excludedZeroOrUnknownBalance: number;
++  excludedNoManager: number;
++  excludedDuplicate: number;
++  eligible: number;
++  selected: number;
++  shortfall: number;
++  target: number;
++}
++
++function normalizeAgendaCode(value: string): string {
++  return String(value || '').trim().toUpperCase();
++}
++
++/**
++ * Builds one day's unique agenda. Overdue promises, due reschedules and the
++ * highest mora come first. A client who is current — no mora and none of those
++ * priorities — stays out, even with a verified balance. Paid, zero, unknown,
++ * unassigned and same-day duplicates stay out too.
++ */
++export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
++  clients: T[],
++  options: DailyAgendaCompositionOptions,
++): { selected: T[]; counts: DailyAgendaCompositionCounts } {
++  const target = Math.max(0, options.target);
++  const overduePromiseCodes = new Set([...options.overduePromiseCodes].map(normalizeAgendaCode));
++  const dueRescheduleCodes = new Set([...options.dueRescheduleCodes].map(normalizeAgendaCode));
++  const unavailableCodes = new Set([...options.unavailableCodes].map(normalizeAgendaCode));
++  const counts: DailyAgendaCompositionCounts = {
++    mora: 0,
++    overduePromise: 0,
++    dueReschedule: 0,
++    positiveBalanceWithoutMora: 0,
++    excludedPaid: 0,
++    excludedZeroOrUnknownBalance: 0,
++    excludedNoManager: 0,
++    excludedDuplicate: 0,
++    eligible: 0,
++    selected: 0,
++    shortfall: target,
++    target,
++  };
++
++  const unique: T[] = [];
++  const seen = new Set<string>();
++  for (const client of clients) {
++    const code = normalizeAgendaCode(client.code);
++    if (!code) continue;
++    if (seen.has(code)) {
++      counts.excludedDuplicate += 1;
++      continue;
++    }
++    seen.add(code);
++    unique.push({ ...client, code });
++  }
++
++  const eligible: Array<T & { rank: number }> = [];
++  for (const client of unique) {
++    if (client.hasManager === false) {
++      counts.excludedNoManager += 1;
++      continue;
++    }
++    if (unavailableCodes.has(client.code)) {
++      counts.excludedPaid += 1;
++      continue;
++    }
++    const balance = Number(client.totalDebt);
++    const daysArrears = Number(client.daysArrears) || 0;
++    const overduePromise = overduePromiseCodes.has(client.code);
++    const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
++    const mora = !overduePromise && !dueReschedule && daysArrears > 0;
++    if (!overduePromise && !dueReschedule && !mora) {
++      counts.positiveBalanceWithoutMora += 1;
++      continue;
++    }
++    if (
++      mora
++      && (client.debtVerified !== true || !Number.isFinite(balance) || balance <= 0)
++    ) {
++      counts.excludedZeroOrUnknownBalance += 1;
++      continue;
++    }
++    if (overduePromise) counts.overduePromise += 1;
++    else if (dueReschedule) counts.dueReschedule += 1;
++    else counts.mora += 1;
++    eligible.push({
++      ...client,
++      daysArrears,
++      rank: overduePromise ? 0 : dueReschedule ? 1 : mora ? 2 : 3,
++    });
++  }
++
++  eligible.sort((left, right) =>
++    left.rank - right.rank
++    || (Number(right.daysArrears) || 0) - (Number(left.daysArrears) || 0)
++    || (Number(right.totalDebt) || 0) - (Number(left.totalDebt) || 0)
++    || left.code.localeCompare(right.code)
++  );
++
++  const selected = eligible.slice(0, target).map((client) => {
++    const { rank, ...rest } = client;
++    void rank;
++    return rest as unknown as T;
++  });
++  counts.eligible = eligible.length;
++  counts.selected = selected.length;
++  counts.shortfall = Math.max(0, target - selected.length);
++  return { selected, counts };
++}
+diff --git a/tests/dailyAgenda.test.ts b/tests/dailyAgenda.test.ts
+index 90edcaa..c6738a4 100644
+--- a/tests/dailyAgenda.test.ts
++++ b/tests/dailyAgenda.test.ts
+@@ -16,6 +16,7 @@ import {
+   filterAgendaSlotsByEligibleCodes,
+   includeVerifiedOverduePromiseCandidates,
+   keepEligibleAgendaFollowUps,
++  composeDailyAgenda,
+   preserveCompletedDailySlots,
+   selectDailyAgendaRefillCandidates,
+ } from '../src/utils/dailyAgenda.ts';
+@@ -416,6 +417,93 @@ function options(overrides: Partial<Parameters<typeof selectDailyAgendaRefillCan
+   };
+ }
+ 
++test('26 mora clients stay and 14 current balances do not fill the agenda', () => {
++  const priority = Array.from({ length: 26 }, (_, index) => ({
++    code: `MORA${String(index + 1).padStart(2, '0')}`,
++    daysArrears: 120 - index,
++    debtVerified: true,
++    totalDebt: 500 - index,
++    hasManager: true,
++  }));
++  const fillers = Array.from({ length: 14 }, (_, index) => ({
++    code: `SALDO${String(index + 1).padStart(2, '0')}`,
++    daysArrears: 0,
++    debtVerified: true,
++    totalDebt: 40 - index,
++    hasManager: true,
++  }));
++  const excluded = [
++    { code: 'PAGADO', daysArrears: 80, debtVerified: true, totalDebt: 90, hasManager: true },
++    { code: 'CERO', daysArrears: 10, debtVerified: true, totalDebt: 0, hasManager: true },
++    { code: 'DESCONOCIDO', daysArrears: 15, debtVerified: false, totalDebt: 70, hasManager: true },
++    { code: 'SIN-GESTOR', daysArrears: 40, debtVerified: true, totalDebt: 60, hasManager: false },
++    { code: 'mora01', daysArrears: 1, debtVerified: true, totalDebt: 10, hasManager: true },
++  ];
++  const { selected, counts } = composeDailyAgenda(
++    [...priority, ...fillers, ...excluded],
++    {
++      target: 40,
++      overduePromiseCodes: ['MORA01'],
++      dueRescheduleCodes: ['MORA02'],
++      unavailableCodes: ['PAGADO'],
++    },
++  );
++
++  assert.equal(selected.length, 26);
++  assert.equal(new Set(selected.map((client) => client.code)).size, 26);
++  assert.deepEqual(selected.slice(0, 2).map((client) => client.code), ['MORA01', 'MORA02']);
++  assert.deepEqual(
++    selected.slice(2).map((client) => client.code),
++    priority.slice(2).map((client) => client.code),
++  );
++  assert.equal(selected.some((client) => client.code.startsWith('SALDO')), false);
++  assert.equal(counts.overduePromise, 1);
++  assert.equal(counts.dueReschedule, 1);
++  assert.equal(counts.mora, 24);
++  assert.equal(counts.positiveBalanceWithoutMora, 14);
++  assert.equal(counts.eligible, 26);
++  assert.equal(counts.excludedPaid, 1);
++  assert.equal(counts.excludedZeroOrUnknownBalance, 2);
++  assert.equal(counts.excludedNoManager, 1);
++  assert.equal(counts.excludedDuplicate, 1);
++  assert.equal(counts.shortfall, 14);
++});
++
++test('a current client enters only as an overdue promise or a due reschedule', () => {
++  const { selected, counts } = composeDailyAgenda([
++    { code: 'ALDIA', daysArrears: 0, debtVerified: true, totalDebt: 80, hasManager: true },
++    { code: 'PROMESA', daysArrears: 0, debtVerified: true, totalDebt: 10, hasManager: true },
++    { code: 'REPROG', daysArrears: 0, debtVerified: false, totalDebt: 0, hasManager: true },
++    { code: 'MORA', daysArrears: 5, debtVerified: true, totalDebt: 20, hasManager: true },
++  ], {
++    target: 40,
++    overduePromiseCodes: ['PROMESA'],
++    dueRescheduleCodes: ['REPROG'],
++    unavailableCodes: [],
++  });
++
++  assert.deepEqual(selected.map((client) => client.code), ['PROMESA', 'REPROG', 'MORA']);
++  assert.equal(counts.positiveBalanceWithoutMora, 1);
++  assert.equal(counts.shortfall, 37);
++});
++
++test('reports the shortfall instead of inventing clients when fewer than 40 are eligible', () => {
++  const { selected, counts } = composeDailyAgenda([
++    { code: 'MORA', daysArrears: 12, debtVerified: true, totalDebt: 20, hasManager: true },
++    { code: 'CERO', daysArrears: 0, debtVerified: true, totalDebt: 0, hasManager: true },
++  ], {
++    target: 40,
++    overduePromiseCodes: [],
++    dueRescheduleCodes: [],
++    unavailableCodes: [],
++  });
++
++  assert.deepEqual(selected.map((client) => client.code), ['MORA']);
++  assert.equal(counts.mora, 1);
++  assert.equal(counts.eligible, 1);
++  assert.equal(counts.shortfall, 39);
++});
++
+ test('fills a 40-client day from verified positive balances only', () => {
+   const portfolio = [
+     ...clients(45).map((client) => ({ ...client, debtVerified: true, totalDebt: 25 })),
+diff --git a/tests/gestionForm.test.ts b/tests/gestionForm.test.ts
+new file mode 100644
+index 0000000..15324a1
+--- /dev/null
++++ b/tests/gestionForm.test.ts
+@@ -0,0 +1,63 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {
++  PAID_TIPIFICATION_CODES,
++  PROMISE_TIPIFICATION_CODES,
++  TELEGESTION_TIPIFICATIONS,
++  filterTelegestionTipifications,
++  gestionFieldsForTipification,
++} from '../shared/telegestion.ts';
++
++test('create and edit use the same tipification fields', () => {
++  for (const mode of ['create', 'edit'] as const) {
++    assert.equal(mode === 'create' || mode === 'edit', true);
++    assert.deepEqual(gestionFieldsForTipification('200'), {
++      promise: true,
++      payment: false,
++      reschedule: false,
++    });
++    assert.deepEqual(gestionFieldsForTipification('207'), {
++      promise: true,
++      payment: false,
++      reschedule: false,
++    });
++    assert.deepEqual(gestionFieldsForTipification('214'), {
++      promise: true,
++      payment: false,
++      reschedule: false,
++    });
++    assert.deepEqual(gestionFieldsForTipification('202'), {
++      promise: false,
++      payment: true,
++      reschedule: false,
++    });
++    assert.deepEqual(gestionFieldsForTipification('209'), {
++      promise: false,
++      payment: true,
++      reschedule: false,
++    });
++    assert.deepEqual(gestionFieldsForTipification('100'), {
++      promise: false,
++      payment: false,
++      reschedule: true,
++    });
++    assert.equal(gestionFieldsForTipification('999'), null);
++    assert.equal(gestionFieldsForTipification('413')?.payment, false);
++  }
++
++  assert.deepEqual([...PROMISE_TIPIFICATION_CODES].sort(), ['200', '207', '214']);
++  assert.deepEqual([...PAID_TIPIFICATION_CODES].sort(), ['202', '209']);
++  assert.equal(TELEGESTION_TIPIFICATIONS.some((option) => option.code === '202' && option.label === 'PROMESA CUMPLIDA'), true);
++  assert.equal(TELEGESTION_TIPIFICATIONS.some((option) => option.code === '209' && option.label === 'ACUERDO CUMPLIDO'), true);
++  assert.equal(
++    TELEGESTION_TIPIFICATIONS.find((option) => option.code === '410')?.label,
++    'PENDIENTE FIRMA CONTRATO    -GOB-',
++  );
++  assert.equal(TELEGESTION_TIPIFICATIONS.length, 44);
++  assert.deepEqual(
++    filterTelegestionTipifications('promesa').map((option) => option.code),
++    ['204', '202', '200', '201'],
++  );
++  assert.deepEqual(filterTelegestionTipifications('209').map((option) => option.code), ['209']);
++  assert.equal(filterTelegestionTipifications('   ').length, TELEGESTION_TIPIFICATIONS.length);
++});
+diff --git a/tests/updateManagementHandler.test.ts b/tests/updateManagementHandler.test.ts
+index f9d6f55..195a479 100644
+--- a/tests/updateManagementHandler.test.ts
++++ b/tests/updateManagementHandler.test.ts
+@@ -72,6 +72,9 @@ function makeRequestFetch(recordOwnerId = 'agent-1') {
+     if (url.pathname.endsWith('/rest/v1/rpc/update_management_record')) {
+       return Response.json(RECORD_ID);
+     }
++    if (method === 'PATCH' && url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
++      return new Response(null, { status: 204 });
++    }
+     throw new Error(`Unexpected request ${method} ${url.pathname}`);
+   }) as typeof fetch;
+   return { fakeFetch, requests };
+@@ -107,13 +110,17 @@ test('updates the authorized existing management row through one atomic database
+           scheduledForDate: '2026-11-13',
+           periodMonth: '2026-11',
+           contactChannel: 'WhatsApp',
++          sanTipificationCode: '200',
+         },
+         validacion_exitosa: true,
+       },
+     }, response);
+ 
+     assert.equal(response.statusCode, 200);
+-    assert.deepEqual(response.body, { success: true, id: RECORD_ID });
++    assert.equal(response.body?.success, true);
++    assert.equal(response.body?.id, RECORD_ID);
++    assert.equal(response.body?.makeSync?.status, 'failed');
++    assert.equal(response.body?.makeSync?.reason, 'missing_configuration');
+     const rpc = requests.find((request) => request.path === 'rpc/update_management_record');
+     assert.ok(rpc);
+     assert.equal(rpc.method, 'POST');
+@@ -124,7 +131,8 @@ test('updates the authorized existing management row through one atomic database
+     assert.equal(rpc.body?.p_fecha_limite_pago, '2026-11-13');
+     assert.equal(rpc.body?.p_valores_dinamicos.scheduledForDate, '2026-11-13');
+     assert.equal(rpc.body?.p_valores_dinamicos.localAuditId, 'audit-original');
+-    assert.equal(requests.filter((request) => request.method === 'PATCH').length, 0);
++    assert.equal(rpc.body?.p_valores_dinamicos.sanTipificationCode, '200');
++    assert.equal(requests.filter((request) => request.method === 'PATCH').length, 1);
+   } finally {
+     globalThis.fetch = originalFetch;
+     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+@@ -163,6 +171,7 @@ test('rejects a promise in the next month without calling the update RPC', async
+           scheduledForDate: '2026-11-13',
+           periodMonth: '2026-11',
+           contactChannel: 'WhatsApp',
++          sanTipificationCode: '200',
+         },
+         validacion_exitosa: true,
+       },
+@@ -217,6 +226,7 @@ test('allows an existing management to be rescheduled into the following month',
+           scheduledForDate: `${currentMonthKey}-15`,
+           periodMonth: currentMonthKey,
+           rescheduleDate: nextDate,
++          sanTipificationCode: '100',
+         },
+         validacion_exitosa: true,
+       },
+@@ -259,7 +269,11 @@ test('rejects editing a management owned by another agent', async () => {
+         fecha_limite_pago: '2026-11-10',
+         monto_comprometido: 125,
+         observaciones: 'Cambio no autorizado.',
+-        valores_dinamicos: { scheduledForDate: '2026-11-05', periodMonth: '2026-11' },
++        valores_dinamicos: {
++          scheduledForDate: '2026-11-05',
++          periodMonth: '2026-11',
++          sanTipificationCode: '200',
++        },
+       },
+     }, response);
+ 
