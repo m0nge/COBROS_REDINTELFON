@@ -31,8 +31,9 @@ export type SanPromisePaymentCheck = {
 
 const MAX_ROWS = 1000;
 const MAX_PAGES = 20;
-const SAN_CONCURRENCY = 24;
-const SAN_TIMEOUT_MS = 15000;
+const SAN_CONCURRENCY = 6;
+const SAN_TIMEOUT_MS = 40000;
+const SAN_ATTEMPTS = 3;
 const PORTFOLIO_SCAN_BATCH_SIZE = 24;
 
 function sameSecret(actual: string, expected: string): boolean {
@@ -114,6 +115,34 @@ function isInvoiceFullyPaid(invoice: Record<string, unknown>): boolean {
   return false;
 }
 
+const PAID_INVOICE_STATUSES = ['PAGADO', 'PAGADA', 'PAID'];
+const OPEN_INVOICE_STATUS_PREFIXES = [
+  'PENDIENTE', 'POR PAGAR', 'NO PAGAD', 'UNPAID', 'OPEN', 'VENCID', 'ABIERT', 'EMITID', 'MOROS', 'ACTIV',
+];
+
+/**
+ * Outstanding balance of one SAN invoice, or null when SAN did not give enough
+ * data. Unlisted statuses fall back to valordoc - pago, the same numbers the
+ * SAN screen shows, instead of discarding the whole client.
+ */
+function getSanInvoiceOutstanding(invoice: Record<string, unknown>): number | null {
+  const status = normalizeInvoiceStatus(invoice.estado);
+  if (isVoidedInvoiceStatus(status)) return 0;
+  if (PAID_INVOICE_STATUSES.includes(status)) return 0;
+  const total = parseAmount(invoice.valordoc);
+  if (total === null) return null;
+  const paid = parseAmount(invoice.pago);
+  if (status.includes('PARCIAL')) {
+    if (paid === null) return null;
+    return isBalanceCleared(total, paid) ? 0 : Math.max(0, total - paid);
+  }
+  if (OPEN_INVOICE_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
+    return Math.max(0, total);
+  }
+  if (paid !== null) return isBalanceCleared(total, paid) ? 0 : Math.max(0, total - paid);
+  return null;
+}
+
 function getSanDateKey(value: unknown): string {
   const dateKey = String(value || '').slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : '';
@@ -176,40 +205,18 @@ export function hasUnpaidSanInvoiceIssuedInMonth(
 ): boolean | null {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;
   let incomplete = false;
-  let hasOutstandingInvoice = false;
   for (const invoice of invoices) {
-    const status = normalizeInvoiceStatus(invoice.estado);
-    const issueDate = getSanInvoiceIssueDate(invoice);
-    if (isVoidedInvoiceStatus(status)) continue;
-    if (!issueDate || !status) {
+    if (isVoidedInvoiceStatus(normalizeInvoiceStatus(invoice.estado))) continue;
+    const issueDate = getSanInvoiceIssueDate(invoice) || getSanInvoiceDueDate(invoice);
+    if (!issueDate) {
       incomplete = true;
       continue;
     }
     if (issueDate.slice(0, 7) !== month) continue;
-
-    if (['PAGADO', 'PAGADA', 'PAID'].includes(status)) continue;
-    if (status.includes('PARCIAL')) {
-      const total = parseAmount(invoice.valordoc);
-      const paid = parseAmount(invoice.pago);
-      if (total === null || paid === null) {
-        incomplete = true;
-        continue;
-      }
-      if (!isBalanceCleared(total, paid)) hasOutstandingInvoice = true;
-      continue;
-    }
-    if (status.startsWith('PENDIENTE') || ['POR PAGAR', 'NO PAGADO', 'UNPAID', 'OPEN'].includes(status)) {
-      const total = parseAmount(invoice.valordoc);
-      if (total === null) {
-        incomplete = true;
-        continue;
-      }
-      if (total > 0.01) hasOutstandingInvoice = true;
-      continue;
-    }
-    incomplete = true;
+    const outstanding = getSanInvoiceOutstanding(invoice);
+    if (outstanding === null) incomplete = true;
+    else if (outstanding > 0.01) return true;
   }
-  if (hasOutstandingInvoice) return true;
   return incomplete ? null : false;
 }
 
@@ -262,35 +269,11 @@ export function summarizeSanPortfolioInvoices(
   let totalDebt = 0;
   let daysArrears = 0;
   for (const invoice of invoices) {
-    const status = normalizeInvoiceStatus(invoice.estado);
-    if (isVoidedInvoiceStatus(status)) continue;
-    const total = parseAmount(invoice.valordoc);
-    if (total === null) return null;
-
-    let outstanding = 0;
-    if (['PAGADO', 'PAGADA', 'PAID'].includes(status)) {
-      outstanding = 0;
-    } else if (status.includes('PARCIAL')) {
-      const paid = parseAmount(invoice.pago);
-      if (paid === null) return null;
-      outstanding = Math.max(0, total - paid);
-    } else if (
-      status.startsWith('PENDIENTE')
-      || ['POR PAGAR', 'NO PAGADO', 'UNPAID', 'OPEN'].includes(status)
-    ) {
-      outstanding = Math.max(0, total);
-    } else {
-      return null;
-    }
-
+    const outstanding = getSanInvoiceOutstanding(invoice);
+    if (outstanding === null) return null;
     if (outstanding <= 0.01) continue;
     totalDebt += outstanding;
-    const dueDate = getSanDateKey(
-      invoice.fechavence
-      || invoice.fechaVence
-      || invoice.fecha_vencimiento
-      || invoice.fechaVencimiento,
-    );
+    const dueDate = getSanInvoiceDueDate(invoice) || getSanInvoiceIssueDate(invoice);
     if (!dueDate) return null;
     const dueDay = Date.parse(`${dueDate}T00:00:00Z`);
     if (!Number.isFinite(dueDay)) return null;
@@ -312,42 +295,19 @@ export function verifySanInvoicesForMonth(
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     return { status: 'unknown', amount: 0 };
   }
-  if (invoices.some((invoice) => !getSanInvoiceIssueDate(invoice))) {
-    return { status: 'unknown', amount: 0 };
-  }
-
   const monthInvoices = invoices.filter((invoice) => {
-    const issueDate = getSanInvoiceIssueDate(invoice);
+    const issueDate = getSanInvoiceIssueDate(invoice) || getSanInvoiceDueDate(invoice);
     return issueDate.slice(0, 7) === month;
   });
 
   let amount = 0;
   for (const invoice of monthInvoices) {
-    const status = normalizeInvoiceStatus(invoice.estado);
-    if (isVoidedInvoiceStatus(status)) continue;
-
+    if (isVoidedInvoiceStatus(normalizeInvoiceStatus(invoice.estado))) continue;
+    const outstanding = getSanInvoiceOutstanding(invoice);
+    if (outstanding === null) return { status: 'unknown', amount: 0 };
+    if (outstanding > 0.01) return { status: 'unpaid', amount: 0 };
     const total = parseAmount(invoice.valordoc);
-    if (status === 'PAGADO' || status === 'PAGADA' || status === 'PAID') {
-      if (total === null) return { status: 'unknown', amount: 0 };
-      amount += total;
-      continue;
-    }
-    if (status.includes('PARCIAL')) {
-      const paid = parseAmount(invoice.pago);
-      if (total === null || paid === null) return { status: 'unknown', amount: 0 };
-      if (isBalanceCleared(total, paid)) {
-        amount += total;
-        continue;
-      }
-      return { status: 'unpaid', amount: 0 };
-    }
-    if (status.startsWith('PENDIENTE') || ['POR PAGAR', 'NO PAGADO', 'UNPAID', 'OPEN'].includes(status)) {
-      const total = parseAmount(invoice.valordoc);
-      if (total === null) return { status: 'unknown', amount: 0 };
-      if (total > 0.01) return { status: 'unpaid', amount: 0 };
-      continue;
-    }
-    return { status: 'unknown', amount: 0 };
+    if (total !== null) amount += total;
   }
 
   // SAN's valid empty monthly result means there is no outstanding invoice balance
@@ -361,34 +321,11 @@ function getOverdueSanBalanceStatus(
 ): 'unpaid' | 'clear' | 'unknown' {
   let incomplete = false;
   for (const invoice of invoices) {
-    const status = normalizeInvoiceStatus(invoice.estado);
-    if (isVoidedInvoiceStatus(status)) continue;
-
-    const total = parseAmount(invoice.valordoc);
-    if (status === 'PAGADO' || status === 'PAGADA' || status === 'PAID') {
-      if (total === null) incomplete = true;
-      continue;
-    }
-
-    let outstanding = 0;
-    if (status.includes('PARCIAL')) {
-      const paid = parseAmount(invoice.pago);
-      if (total === null || paid === null) {
-        incomplete = true;
-        continue;
-      }
-      outstanding = Math.max(0, total - paid);
-    } else if (status.startsWith('PENDIENTE') || ['POR PAGAR', 'NO PAGADO', 'UNPAID', 'OPEN'].includes(status)) {
-      if (total === null) {
-        incomplete = true;
-        continue;
-      }
-      outstanding = Math.max(0, total);
-    } else {
+    const outstanding = getSanInvoiceOutstanding(invoice);
+    if (outstanding === null) {
       incomplete = true;
       continue;
     }
-
     if (outstanding <= 0.01) continue;
     const dueDate = getSanInvoiceDueDate(invoice);
     if (!dueDate) {
@@ -476,32 +413,40 @@ export function verifySanPromiseInvoicesForMonth(
 }
 
 async function getInvoices(country: Country, clientCode: string): Promise<Record<string, unknown>[] | null> {
-  const url = new URL('https://san.red.com.sv/consultaIntegral/tablaFacturaR.html');
-  url.searchParams.set('cliente', clientCode);
-  url.searchParams.set('pais', country);
-  url.searchParams.set('uniqid', Date.now().toString());
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SAN_TIMEOUT_MS);
-  try {
-    const sanApiKey = String(process.env.SAN_API_KEY || '').trim();
-    const response = await fetch(url, {
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        'User-Agent': 'Mozilla/5.0',
-        ...(sanApiKey ? { 'X-API-KEY': sanApiKey } : {}),
-      },
-      signal: controller.signal,
-      cache: 'no-store',
-    });
-    if (!response.ok) return null;
-    const payload = await response.json();
-    return Array.isArray(payload) ? payload as Record<string, unknown>[] : null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+  const sanApiKey = String(process.env.SAN_API_KEY || '').trim();
+  // SAN's invoice table is slow; a single short attempt was leaving most of the
+  // portfolio "not verified" even though a manual lookup succeeds.
+  for (let attempt = 0; attempt < SAN_ATTEMPTS; attempt += 1) {
+    const url = new URL('https://san.red.com.sv/consultaIntegral/tablaFacturaR.html');
+    url.searchParams.set('cliente', clientCode);
+    url.searchParams.set('pais', country);
+    url.searchParams.set('uniqid', Date.now().toString());
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), SAN_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, {
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+          'User-Agent': 'Mozilla/5.0',
+          ...(sanApiKey ? { 'X-API-KEY': sanApiKey } : {}),
+        },
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (response.ok) {
+        const payload = await response.json();
+        if (Array.isArray(payload)) return payload as Record<string, unknown>[];
+      } else if (![408, 425, 429, 500, 502, 503, 504].includes(response.status)) {
+        return null;
+      }
+    } catch {
+      // Timeout or transient network failure: retry below.
+    } finally {
+      clearTimeout(timeout);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
   }
+  return null;
 }
 
 export async function verifySanClientPaid(country: Country, clientCode: string): Promise<boolean> {
@@ -835,7 +780,10 @@ export async function scanAssignedPortfolioBalances(
     for (const result of results) {
       checked += 1;
       if (result.status === 'unknown' || !result.snapshot) unavailable += 1;
-      const resolvedNow = result.status === 'paid';
+      // A month without SAN invoices yet (e.g. day 1) is not a payment while
+      // older invoices are still outstanding.
+      const resolvedNow = result.status === 'paid'
+        && (!result.snapshot || result.snapshot.totalDebt <= 0.01);
       const state = result.status === 'unknown'
         ? String(result.previous?.estado || 'Pendiente')
         : resolvedNow ? 'Resuelto' : 'Pendiente';
@@ -927,7 +875,7 @@ export async function scanAssignedPortfolioBalances(
       const key = `${result.group.country}:${result.group.clientCode}`;
       if (result.status === 'unknown') {
         monthlyRows[resultIndex].verificado_en = result.previous?.verificado_en || null;
-      } else if (!result.snapshot || snapshotSyncedByKey.get(key)) {
+      } else if (result.snapshot && snapshotSyncedByKey.get(key)) {
         monthlyRows[resultIndex].verificado_en = attemptedAt;
       } else {
         monthlyRows[resultIndex].verificado_en = result.previous?.verificado_en || null;
@@ -962,13 +910,13 @@ export async function scanAssignedPortfolioBalances(
         mes_periodo: month,
         estado: result.status === 'unknown'
           ? String(result.previous?.estado || 'Pendiente')
-          : result.status === 'paid' ? 'Resuelto' : 'Pendiente',
+          : result.status === 'paid' && (!result.snapshot || result.snapshot.totalDebt <= 0.01)
+            ? 'Resuelto'
+            : 'Pendiente',
         monto_recuperado: result.status === 'unknown'
           ? Number(result.previous?.monto_recuperado) || 0
           : result.amount,
-        verificado_en: result.status === 'unknown'
-          ? result.previous?.verificado_en || null
-          : attemptedAt,
+        verificado_en: monthlyRows[offset].verificado_en,
         tiene_facturas_mes: result.currentMonthInvoice
           ?? (result.invoices ? null : result.previous?.tiene_facturas_mes)
           ?? null,

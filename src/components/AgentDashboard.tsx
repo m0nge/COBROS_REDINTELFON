@@ -299,6 +299,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     let refreshQueued = false;
     let refreshAgendaOnFirstLoad = true;
     let portfolioRefreshRequested = false;
+    let sanScanInProgress = false;
     confirmedMonthlySnapshotPeriodRef.current = '';
     setMonthlyStateLoadedForPeriod('');
     setMonthlyAssignedClientCodes([]);
@@ -397,14 +398,19 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               }
             : null,
         );
+        const scanStillRunning = Array.isArray(payload.syncWarnings)
+          && payload.syncWarnings.includes('AGENDA_SYNC:IN_PROGRESS');
         if (
           !readOnly
-          && !portfolioRefreshRequested
-          && Number(rawRefreshSummary?.checked) > 0
+          && (
+            (!portfolioRefreshRequested && Number(rawRefreshSummary?.checked) > 0)
+            || (sanScanInProgress && !scanStillRunning)
+          )
         ) {
           portfolioRefreshRequested = true;
           portfolioRefreshRequestRef.current?.();
         }
+        sanScanInProgress = scanStillRunning;
         setMonthlyAgendaEligibleCodes(
           !agendaWarning && Array.isArray(payload.agendaEligibleCodes)
             ? payload.agendaEligibleCodes.map((code: unknown) => String(code || '').trim().toUpperCase()).filter(Boolean)
@@ -841,11 +847,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
 
   const workloadSchedule = useMemo(() => {
-    const isCurrentOrFutureMonth = selectedMonthKey >= currentMonthKey;
     // Current/future dates require a fresh SAN-verified positive balance.
-    const scheduleClients = isCurrentOrFutureMonth
-      ? prioritizedClients
-      : prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
+    const scheduleClients = prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
+    const isCurrentOrFutureMonth = selectedMonthKey >= currentMonthKey;
     const outstandingBalanceClients = isCurrentOrFutureMonth
       ? filterAgendaClientsByVerifiedOutstandingBalance(scheduleClients)
       : scheduleClients;
@@ -861,9 +865,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       !isCurrentOrFutureMonth
       || outstandingBalanceCodes.has(client.code.trim().toUpperCase())
     );
-    const dailyEligibleClients = isCurrentOrFutureMonth
-      ? outstandingBalanceClients
-      : agendaClients.filter((client) => Number(client.daysArrears) > 0);
+    const dailyEligibleClients = (isCurrentOrFutureMonth ? outstandingBalanceClients : agendaClients)
+      .filter((client) => Number(client.daysArrears) > 0);
     const noSuccessfulContactCodes = new Set(
       selectedMonthKey === currentMonthKey
         ? dailyEligibleClients
@@ -2652,7 +2655,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         Candidatos: mora {selectedDayAgendaComposition.counts.mora}
                         {' · '}promesa vencida {selectedDayAgendaComposition.counts.overduePromise}
                         {' · '}reprogramación vencida {selectedDayAgendaComposition.counts.dueReschedule}
-                        {' · '}saldo pendiente sin mora {selectedDayAgendaComposition.counts.positiveBalanceWithoutMora}
+                        {' · '}al día excluidos {selectedDayAgendaComposition.counts.positiveBalanceWithoutMora}
                         . Excluidos: pagados o bloqueados {selectedDayAgendaComposition.counts.excludedPaid}
                         {' · '}saldo cero o desconocido {selectedDayAgendaComposition.counts.excludedZeroOrUnknownBalance}
                         {' · '}sin gestor {selectedDayAgendaComposition.counts.excludedNoManager}
@@ -2668,7 +2671,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         Mora positiva verificada: {agendaEligibilityStats.eligibleClientCount}.
                       </span>
                     )}
-                    {agendaRefreshSummary && agendaRefreshSummary.attempted > 0 && (
+                    {agendaRefreshSummary && agendaRefreshSummary.attempted > 0 && agendaRefreshSummary.checked === 0 && (
+                      <span className="block">
+                        SAN está verificando {agendaRefreshSummary.attempted} clientes; la agenda se actualiza sola al terminar.
+                      </span>
+                    )}
+                    {agendaRefreshSummary && agendaRefreshSummary.checked > 0 && (
                       <span className="block">
                         SAN verificó {agendaRefreshSummary.checked} de {agendaRefreshSummary.attempted};
                         {' '}no disponibles: {agendaRefreshSummary.unavailable}.
