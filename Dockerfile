@@ -30,6 +30,7 @@ RUN apk add --no-cache curl \
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/api ./api
 COPY --from=builder /app/server ./server
+COPY --from=builder /app/shared ./shared
 COPY --from=builder /app/src/utils/managementEligibility.ts ./src/utils/managementEligibility.ts
 
 RUN addgroup -S nodejs -g 1001 \
