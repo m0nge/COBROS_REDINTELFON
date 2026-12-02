@@ -1923,23 +1923,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     return true;
   });
 
-  // Use the same verified eligibility snapshot as the daily agenda.
-  const portfolioClients = selectedMonthKey >= currentMonthKey
-    ? monthlyStateLoaded
-      ? filterAgendaClientsByInvoiceEligibility(
-        agentClients,
-        monthlyAgendaEligibleCodes,
-        monthlyAgendaMoraByCode,
-        { selectedMonthKey, currentMonthKey },
-      ).filter((client) =>
-        client.debtVerified !== false
-        && Number.isFinite(Number(client.totalDebt))
-        && Number(client.totalDebt) > 0
-        && Number.isFinite(Number(client.daysArrears))
-        && Number(client.daysArrears) > 0
-      )
-      : []
-    : agentClients;
+  const portfolioClients = agentClients;
   const filterPortfolioClients = (source: Client[]) => source.filter((c) => {
     if (selectedRangeFilter !== 'TODOS' && (c.debtVerified === false || c.moraRange !== selectedRangeFilter)) return false;
     if (stateFilter !== 'TODOS' && c.state !== stateFilter) return false;
@@ -2821,7 +2805,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 <h2 className="text-2xl font-bold tracking-tight text-white">Mi Cartera Completa (General)</h2>
               </div>
               <p className="text-xs text-slate-400 mt-1.5 max-w-3xl">
-                Clientes con deuda vencida verificada para el ciclo actual. Los clientes al día o con solo factura del mes vigente aparecerán en el siguiente ciclo.
+                Se muestran todos los clientes activos asignados a tu nombre o código de gestor en SAP, incluidos los que están al día. Los días de mora y el saldo indican si tienen deuda vencida verificada.
               </p>
             </div>
 
@@ -2829,7 +2813,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               <div className="flex items-center gap-2 text-xs font-mono text-slate-400 bg-slate-900/80 px-3 py-1.5 rounded-lg border border-slate-800">
                 <span>Mostrando:</span>
                 <span className="text-white font-bold">{filteredClients.length}</span>
-                <span>de {monthlyStateLoaded ? portfolioClients.length : '—'} elegibles</span>
+                <span>de {monthlyStateLoaded ? portfolioClients.length : '—'} asignados</span>
               </div>
 
               {/* Export menu */}
@@ -2956,11 +2940,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 {filteredClients.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-12 text-center text-slate-500">
-                      {!monthlyStateLoaded && selectedMonthKey >= currentMonthKey
-                        ? 'Verificando deuda vencida en SAN…'
-                        : monthlyStateError && selectedMonthKey >= currentMonthKey
-                          ? 'No se pudo confirmar la mora en SAN. La cartera queda oculta hasta verificar los saldos.'
-                          : 'No hay clientes con deuda vencida verificada para este ciclo o no coinciden con los filtros.'}
+                      {!monthlyStateLoaded
+                        ? monthlyStateError
+                          ? 'No se pudo cargar la cartera asignada. Intenta actualizarla en un momento.'
+                          : 'Cargando clientes asignados…'
+                        : 'No hay clientes asignados que coincidan con los filtros actuales.'}
                     </td>
                   </tr>
                 ) : (
@@ -2975,6 +2959,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                       : undefined;
                     const gestionToView = scheduledDayManagement || managementToday || latestManagement;
                     const blockReason = generalManagementBlockReasonByCode.get(client.code.trim().toUpperCase());
+                    const hasVerifiedNoMora = client.debtVerified === true
+                      && Number.isFinite(Number(client.daysArrears))
+                      && Number(client.daysArrears) <= 0;
+                    const portfolioStateLabel = client.state === 'Pendiente' && hasVerifiedNoMora
+                      ? 'Al día'
+                      : client.state === 'Pendiente' ? 'Pendiente de pago' : client.state;
                     const addManagementDisabled = !monthlyStateLoaded
                       || !generalPortfolioManagementBlocksVerified
                       || selectedMonthKey !== currentMonthKey
@@ -3064,14 +3054,16 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                           <div className="flex flex-col items-start gap-1">
                             <span
                               className={`inline-block px-2.5 py-0.5 rounded-md text-[11px] font-semibold ${
-                                client.state === 'Resuelto'
+                                portfolioStateLabel === 'Resuelto'
                                   ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
-                                  : client.state === 'No Contactado'
+                                  : portfolioStateLabel === 'Al día'
+                                  ? 'bg-sky-950/80 text-sky-300 border border-sky-800/60'
+                                  : portfolioStateLabel === 'No Contactado'
                                   ? 'bg-slate-800 text-slate-300 border border-slate-700'
                                   : 'bg-blue-950/70 text-blue-300 border border-blue-800/60'
                               }`}
                             >
-                              {client.state === 'Pendiente' ? 'Pendiente de pago' : client.state}
+                              {portfolioStateLabel}
                             </span>
                             {gestionToView && (
                               <span
