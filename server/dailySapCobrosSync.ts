@@ -6,7 +6,7 @@ import {
   type SapCountry,
   type SapCobrosClient,
 } from './sapCobrosPortfolio.js';
-import { getSapPortfolioAssignmentRows, supabaseRestRequest } from './supabaseAuth.js';
+import { ApiAuthError, getSapPortfolioAssignmentRows, supabaseRestRequest } from './supabaseAuth.js';
 import { getElSalvadorDateKey } from './managementDates.js';
 
 export type SapCobrosSyncStatus = {
@@ -23,6 +23,15 @@ export type SapCobrosSyncStatus = {
 
 const syncStatuses = new Map<SapCountry, SapCobrosSyncStatus>();
 const runningSyncs = new Map<SapCountry, ReturnType<typeof syncCountry>>();
+
+function getSyncErrorCode(error: unknown): string {
+  const code = error instanceof ApiAuthError
+    ? error.code
+    : error instanceof Error
+      ? error.message
+      : '';
+  return /^[A-Z0-9_:-]+$/.test(code) ? code : 'UNKNOWN_ERROR';
+}
 
 function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -157,13 +166,6 @@ async function syncCountry(country: SapCountry) {
   const activeClients = portfolio.clients.filter(isActiveSapCobrosClient);
   const codes = [...new Set(activeClients.map(getSapClientCode).filter(Boolean))];
   const activeAssignments = portfolio.assignments.filter((row) => codes.includes(row.codigo_cliente));
-  const assignedAgentIds = new Set(activeAssignments.map((row) => row.agente_id));
-  if (
-    portfolio.agents.length > 0
-    && portfolio.agents.some((agent) => !assignedAgentIds.has(agent.id))
-  ) {
-    throw new Error('SAP_OWNER_MAPPING_INCOMPLETE');
-  }
 
   await syncClientIdentityRows(country, activeClients);
   await syncAssignmentMirror(country, codes, activeAssignments);
@@ -209,10 +211,12 @@ export async function runSapCobrosCountrySync(country: SapCountry, forceRefresh 
       });
       return result;
     } catch (error) {
-      const message = error instanceof Error && /^[A-Z0-9_:-]+$/.test(error.message)
-        ? error.message
-        : 'UNKNOWN_ERROR';
-      syncStatuses.set(country, { country, state: 'error', attemptedAt, error: message });
+      syncStatuses.set(country, {
+        country,
+        state: 'error',
+        attemptedAt,
+        error: getSyncErrorCode(error),
+      });
       throw error;
     }
   })();
@@ -243,10 +247,7 @@ export async function runDailySapCobrosSync() {
         `[SAP daily sync] ${result.country}: ${result.clients} clients, ${result.assigned} assigned, ${result.unassigned} unassigned.`,
       );
     } catch (error) {
-      const message = error instanceof Error && /^[A-Z0-9_:-]+$/.test(error.message)
-        ? error.message
-        : 'UNKNOWN_ERROR';
-      console.error(`[SAP daily sync] ${country} failed: ${message}.`);
+      console.error(`[SAP daily sync] ${country} failed: ${getSyncErrorCode(error)}.`);
     }
   }
 }

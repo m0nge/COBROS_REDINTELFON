@@ -30,6 +30,28 @@ test('surfaces only a safe database error code instead of the raw Supabase respo
   }
 });
 
+test('reports database network failures with a safe retryable error code', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new TypeError('fetch failed');
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      supabaseRestRequest(
+        'clientes',
+        {},
+        { supabaseUrl: 'https://supabase.example.invalid', serviceRoleKey: 'unit-test-only' },
+      ),
+      (error: any) => error.code === 'DATABASE_UNAVAILABLE'
+        && error.status === 503
+        && !error.message.includes('fetch failed'),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('reports an auth service outage as retryable instead of an expired session', async () => {
   const originalFetch = globalThis.fetch;
   const originalUrl = process.env.SUPABASE_URL;

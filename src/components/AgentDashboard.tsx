@@ -32,6 +32,7 @@ import {
 import {
   buildDailyAgendaDisplaySlots,
   getDailyAgendaManagementBreakdown,
+  getManagementCompliancePercent,
 } from '../utils/dailyAgendaView';
 import type { DailyAgendaDisplaySlot } from '../utils/dailyAgendaView';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../utils/dailyAgendaReport';
@@ -90,13 +91,14 @@ import {
   Printer,
 } from 'lucide-react';
 
-type ManagementMetricTone = 'blue' | 'emerald' | 'amber' | 'violet';
+type ManagementMetricTone = 'blue' | 'emerald' | 'amber' | 'violet' | 'cyan';
 
 const managementMetricToneClasses: Record<ManagementMetricTone, string> = {
   blue: 'border-blue-500/30 bg-blue-500/5 text-blue-300',
   emerald: 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300',
   amber: 'border-amber-500/30 bg-amber-500/5 text-amber-300',
   violet: 'border-violet-500/30 bg-violet-500/5 text-violet-300',
+  cyan: 'border-cyan-500/30 bg-cyan-500/5 text-cyan-300',
 };
 
 function ManagementMetricCard({ label, value, detail, tone }: {
@@ -1737,6 +1739,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const summaryProgress = summaryGoal > 0
     ? Number(((summaryManagedCount / summaryGoal) * 100).toFixed(1))
     : 0;
+  const summaryCompliancePercent = getManagementCompliancePercent(summaryBreakdown);
+  const todayCompliancePercent = getManagementCompliancePercent(todayBreakdown);
   const summaryProgressDescription = `${summaryBreakdown.valid} válidas · ${summaryBreakdown.notValid} no válidas · ${summaryBreakdown.notManaged} sin gestión`;
   const selectDayForSummary = (day: number) => {
     setSelectedDayOfMonth(day);
@@ -2239,7 +2243,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           </div>
         )}
 
-        <div id="mi-cartera" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-5">
+        <div id="mi-cartera" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3 mb-5">
           <ManagementMetricCard
             label="Gestiones asignadas"
             value={monthlyStateLoaded ? summaryBreakdown.assigned : '—'}
@@ -2263,6 +2267,18 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             value={monthlyStateLoaded ? summaryBreakdown.notManaged : '—'}
             detail="Pendientes de gestionar"
             tone="violet"
+          />
+          <ManagementMetricCard
+            label="Cumplimiento"
+            value={!monthlyStateLoaded || summaryCompliancePercent === null ? '—' : `${summaryCompliancePercent}%`}
+            detail={
+              !monthlyStateLoaded
+                ? 'Cargando agenda…'
+                : summaryCompliancePercent === null
+                  ? 'Sin gestiones asignadas en este periodo'
+                  : `${summaryManagedCount} de ${summaryBreakdown.assigned} realizadas; pendientes excluidas`
+            }
+            tone="cyan"
           />
         </div>
         <div className="mb-6 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3">
@@ -2423,7 +2439,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           </div>
 
           {/* Daily breakdown matches the summary cards above. */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
             <ManagementMetricCard
               label="Gestiones asignadas"
               value={monthlyStateLoaded ? todayBreakdown.assigned : '—'}
@@ -2447,6 +2463,18 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               value={monthlyStateLoaded ? todayBreakdown.notManaged : '—'}
               detail="Pendientes de gestionar"
               tone="violet"
+            />
+            <ManagementMetricCard
+              label="Cumplimiento"
+              value={!monthlyStateLoaded || todayCompliancePercent === null ? '—' : `${todayCompliancePercent}%`}
+              detail={
+                !monthlyStateLoaded
+                  ? 'Cargando agenda…'
+                  : todayCompliancePercent === null
+                    ? 'Sin gestiones asignadas para este día'
+                    : `${todayBreakdown.valid + todayBreakdown.notValid} de ${todayBreakdown.assigned} realizadas; pendientes excluidas`
+              }
+              tone="cyan"
             />
           </div>
 
