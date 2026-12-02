@@ -90,3 +90,20 @@ test('blocks only a reschedule date that has not arrived', () => {
     null,
   );
 });
+
+test('tipifications that end the agent work remove the client from the lists', async () => {
+  const { getTipificationRemovalReason } = await import('../src/utils/managementEligibility.ts');
+  const record = (code: string, managed: string, timestamp: string) => ({
+    timestamp,
+    dynamicValues: { sanTipificationCode: code, gestionado: managed },
+  });
+  assert.equal(getTipificationRemovalReason([record('406', 'S', '2025-01-10T15:00:00Z')], '2026-12-01'), 'client_closed');
+  assert.equal(getTipificationRemovalReason([record('406', 'N', '2026-12-01T15:00:00Z')], '2026-12-01'), null);
+  assert.equal(getTipificationRemovalReason([record('103', 'S', '2026-11-20T15:00:00Z')], '2026-12-01'), 'escalated');
+  assert.equal(getTipificationRemovalReason([
+    record('203', 'S', '2026-11-20T15:00:00Z'),
+    record('200', 'S', '2026-11-25T15:00:00Z'),
+  ], '2026-12-01'), null);
+  assert.equal(getTipificationRemovalReason([record('101', 'S', '2026-12-01T15:00:00Z')], '2026-12-01'), 'client_current');
+  assert.equal(getTipificationRemovalReason([record('101', 'S', '2026-11-28T15:00:00Z')], '2026-12-01'), null);
+});

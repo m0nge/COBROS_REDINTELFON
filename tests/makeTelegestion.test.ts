@@ -79,6 +79,39 @@ test('maps payment-completed classifications without including the private recei
   assert.equal('paymentEvidencePath' in (payload || {}), false);
 });
 
+test('builds the SAN payload for close and escalate codes with today as the date', () => {
+  for (const code of ['101', '405', '406', '409', '103', '203']) {
+    const payload = buildMakeTelegestionPayload({
+      ...baseInput,
+      tipificationCode: code,
+      promiseDate: undefined,
+      promiseAmount: undefined,
+    });
+    assert.equal(payload?.tipo_gestion, code);
+    assert.equal(payload?.gestionado, 'S');
+    assert.equal(payload?.fecha_promesa, '2026-06-15 10:00');
+    assert.equal(payload?.proxima_llamada, null);
+    assert.equal(payload?.monto_promesa, '0');
+    assert.equal(payload?.monto_recuperado, '0');
+  }
+});
+
+test('a promise or payment code saved without contact becomes a reschedule', () => {
+  const payload = buildMakeTelegestionPayload({
+    ...baseInput,
+    tipificationCode: '404',
+    managed: 'N',
+    promiseDate: undefined,
+    promiseAmount: undefined,
+    rescheduleDate: '2026-06-20',
+  });
+  assert.equal(payload?.gestionado, 'N');
+  assert.equal(payload?.fecha_promesa, '2026-06-20 10:00');
+  assert.equal(payload?.proxima_llamada, '2026-06-20 10:00');
+  assert.equal(payload?.monto_promesa, '0');
+  assert.equal(buildMakeTelegestionPayload({ ...baseInput, tipificationCode: '413', managed: 'N' }), null);
+});
+
 test('requires valid type-specific data before making the external request', async () => {
   const originalFetch = globalThis.fetch;
   const originalUrl = process.env.MAKE_TELEGESTION_WEBHOOK_URL;

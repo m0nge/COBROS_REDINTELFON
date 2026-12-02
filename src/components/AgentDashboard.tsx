@@ -4,7 +4,7 @@ import { Agent, Client, ClientManagementHistoryItem, Country, DynamicField, Gest
 import { authenticatedApiFetch } from '../services/authService';
 import { mergeAgentManagementHistory } from '../utils/agentManagementHistory';
 import { buildSharedAgentAuditRecords } from '../utils/sharedManagement';
-import type { GeneralPortfolioManagementBlockReason } from '../utils/managementEligibility';
+import { REMOVED_FROM_AGENT_LISTS_REASONS, getTipificationRemovalReason, type GeneralPortfolioManagementBlockReason } from '../utils/managementEligibility';
 import {
   getAgendaEligibilityReadWarning,
   hasConfirmedAgendaSnapshot,
@@ -744,11 +744,29 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const existingTimestamp = Date.parse(existing?.timestamp || '') || 0;
     if (!existing || recordTimestamp >= existingTimestamp) latestManagementByClient.set(key, record);
   });
-  const resolvedClientCodesThisMonth = useMemo(() => buildFutureAgendaUnavailableCodes(
-    [...effectiveMonthlyResolvedCodes, ...previousMonthPaidCodes],
-    agendaManagementRecords,
-    selectedMonthKey,
-  ), [agendaManagementRecords, selectedMonthKey, effectiveMonthlyResolvedCodes, previousMonthPaidCodes]);
+  const removedFromListsCodes = useMemo(() => {
+    const codes = new Set<string>(escalatedCodes);
+    generalPortfolioManagementBlocks.forEach((block) => {
+      if (REMOVED_FROM_AGENT_LISTS_REASONS.has(block.reason)) codes.add(block.clientCode.trim().toUpperCase());
+    });
+    const recordsByCode = new Map<string, GestionAuditRecord[]>();
+    agentAuditRecords.forEach((record) => {
+      const code = record.clientCode.trim().toUpperCase();
+      recordsByCode.set(code, [...(recordsByCode.get(code) || []), record]);
+    });
+    recordsByCode.forEach((records, code) => {
+      if (getTipificationRemovalReason(records, todayKey)) codes.add(code);
+    });
+    return codes;
+  }, [escalatedCodes, generalPortfolioManagementBlocks, agentAuditRecords, todayKey]);
+  const resolvedClientCodesThisMonth = useMemo(() => new Set([
+    ...buildFutureAgendaUnavailableCodes(
+      [...effectiveMonthlyResolvedCodes, ...previousMonthPaidCodes],
+      agendaManagementRecords,
+      selectedMonthKey,
+    ),
+    ...removedFromListsCodes,
+  ]), [agendaManagementRecords, selectedMonthKey, effectiveMonthlyResolvedCodes, previousMonthPaidCodes, removedFromListsCodes]);
   const completedDailySlotKeys = useMemo(() => {
     const keys = new Set<string>();
     agentAuditRecords.forEach((record) => {
@@ -3250,7 +3268,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         ? 'Tiene una promesa de pago vigente.'
                         : blockReason === 'rescheduled_future'
                           ? 'Tiene una reprogramación para una fecha futura.'
-                          : 'Agregar una gestión nueva desde la cartera general.';
+                          : blockReason === 'escalated'
+                            ? 'Escalado al administrador.'
+                            : blockReason === 'client_closed'
+                              ? 'Cliente de baja, fallecido o en proceso de baja.'
+                              : blockReason === 'client_current'
+                                ? 'Marcado como cliente al día este mes.'
+                                : 'Agregar una gestión nueva desde la cartera general.';
                     return (
                       <React.Fragment key={client.code}>
                       <tr className="hover:bg-slate-800/40 transition-colors group">

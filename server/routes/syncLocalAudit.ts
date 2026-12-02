@@ -22,11 +22,13 @@ import {
   type PbxCall,
 } from '../pbx.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
+import { escalateByTipification } from './escalados.js';
 import { getGeneralPortfolioManagementBlockReason } from '../../src/utils/managementEligibility.js';
 import {
+  getTelegestionTipificationLabel,
   isKnownTelegestionTipification,
-  isPaidTipificationCode,
   isPromiseTipificationCode,
+  telegestionOutcome,
 } from '../../shared/telegestion.js';
 import {
   sendMakeTelegestion,
@@ -459,7 +461,8 @@ export default async function handler(req: any, res: any) {
       const deadlineDate = validDateOnly(record.deadlineDate) || validDateOnly(values.deadlineDate);
       const isPromiseAgreement = isLocalStorageSync
         ? agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas'
-        : isPromiseTipificationCode(tipificationCode);
+        : isPromiseTipificationCode(tipificationCode, values.gestionado);
+      const tipificationOutcome = telegestionOutcome(tipificationCode, values.gestionado);
       const rescheduleDate = validDateOnly(values.rescheduleDate);
 
       if (
@@ -486,14 +489,14 @@ export default async function handler(req: any, res: any) {
             'INVALID_TIPIFICATION',
           );
         }
-        if (isPaidTipificationCode(tipificationCode)) {
+        if (tipificationOutcome === 'payment') {
           throw new ApiAuthError(
-            'Las tipificaciones de pago cumplido deben guardarse con el formulario de comprobante.',
+            'Las tipificaciones de pago deben guardarse con el formulario de comprobante.',
             422,
             'PAYMENT_ENDPOINT_REQUIRED',
           );
         }
-        if (isPromiseTipificationCode(tipificationCode) !== (
+        if ((tipificationOutcome === 'promise') !== (
           agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas'
         )) {
           throw new ApiAuthError(
@@ -502,11 +505,18 @@ export default async function handler(req: any, res: any) {
             'TIPIFICATION_RESULT_MISMATCH',
           );
         }
-        if (!isPromiseTipificationCode(tipificationCode) && recordState !== 'Reprogramado') {
+        const expectedState = tipificationOutcome === 'reschedule'
+          ? 'Reprogramado'
+          : tipificationOutcome === 'close'
+            ? 'Resuelto'
+            : tipificationOutcome === 'escalate' ? 'Escalado' : recordState;
+        if (recordState !== expectedState) {
           throw new ApiAuthError(
-            'Esta tipificación debe quedar reprogramada para una fecha futura.',
+            tipificationOutcome === 'reschedule'
+              ? 'Esta tipificación debe quedar reprogramada para una fecha futura.'
+              : 'El estado de la gestión no coincide con la tipificación seleccionada.',
             422,
-            'TIPIFICATION_RESCHEDULE_REQUIRED',
+            tipificationOutcome === 'reschedule' ? 'TIPIFICATION_RESCHEDULE_REQUIRED' : 'TIPIFICATION_STATE_MISMATCH',
           );
         }
       }
@@ -788,7 +798,11 @@ export default async function handler(req: any, res: any) {
             throw new ApiAuthError(
               blockReason === 'promise_pending'
                 ? 'No se puede guardar otra gestión mientras exista una promesa de pago vigente.'
-                : 'No se puede guardar otra gestión antes de la fecha de reprogramación.',
+                : blockReason === 'rescheduled_future'
+                  ? 'No se puede guardar otra gestión antes de la fecha de reprogramación.'
+                  : blockReason === 'escalated'
+                    ? 'Este cliente fue escalado al administrador.'
+                    : 'Este cliente ya fue cerrado por su tipificación y no se gestiona de nuevo.',
               409,
               'MANAGEMENT_BLOCKED_BY_FOLLOW_UP',
             );
@@ -862,7 +876,21 @@ export default async function handler(req: any, res: any) {
     );
     const importedCount = verifyInsertedRows(pending, inserted);
     let makeSync: MakeTelegestionResult = { status: 'skipped', reason: 'not_eligible' };
+    const escalationFailedCodes: string[] = [];
     if (!isLocalStorageSync && importedCount > 0) {
+      for (const record of pending) {
+        if (telegestionOutcome(record.makeInput.tipificationCode, record.makeInput.managed) !== 'escalate') continue;
+        try {
+          await escalateByTipification(
+            context,
+            country,
+            record.clientCode,
+            getTelegestionTipificationLabel(record.makeInput.tipificationCode),
+          );
+        } catch {
+          escalationFailedCodes.push(record.clientCode);
+        }
+      }
       const results = await Promise.all(pending.map((record) => sendMakeTelegestion(record.makeInput)));
       const failed = results.find((result) => result.status !== 'saved');
       makeSync = failed || { status: 'saved', httpStatus: results.at(-1)?.httpStatus };
@@ -875,6 +903,7 @@ export default async function handler(req: any, res: any) {
       pbxCallOmittedCount,
       missingClientCodes,
       makeSync,
+      escalationFailedCodes,
     });
   } catch (error) {
     return respondAuthError(res, error);

@@ -343,6 +343,7 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
       }
       return json([]);
     }
+    if (url.pathname.endsWith('/rest/v1/escalaciones_criticas')) return json([]);
     if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
       if (url.searchParams.has('valores_dinamicos->>periodMonth')) return json([otherAgentPayment]);
       const agentFilter = url.searchParams.get('agente_id');

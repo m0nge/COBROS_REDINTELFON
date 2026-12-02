@@ -58,12 +58,12 @@ import { sanitizeTelephoneNumber } from '../utils/phone';
 import { requiresPbxCallSelection } from '../utils/pbxManagement';
 import { normalizeToBusinessDay } from '../utils/moraLogic';
 import {
-  filterTelegestionTipifications,
+  defaultManagedForTipification,
   gestionFieldsForTipification,
   isPaidTipificationCode,
-  isPromiseTipificationCode,
-  TELEGESTION_TIPIFICATIONS,
+  telegestionOutcome,
 } from '../../shared/telegestion';
+import { TipificationCombobox } from './TipificationCombobox';
 
 interface GestionModalProps {
   client: Client;
@@ -375,7 +375,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           : ''
   );
   const [agreement, setAgreement] = useState<string>(initialAgreement);
-  const [tipificationQuery, setTipificationQuery] = useState('');
   const [tipificationCode, setTipificationCode] = useState(
     String(existingValues.sanTipificationCode || '')
   );
@@ -1079,29 +1078,28 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     }
   };
 
-  const handleTipificationChange = (code: string) => {
-    if (hidePaymentOptions && isPaidTipificationCode(code)) return;
-    setTipificationCode(code);
-    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code }));
-    if (isPromiseTipificationCode(code)) {
-      setIsPaymentOutcome(false);
-      setSuccessfulContact('Sí');
-      setAgreement(code === '214' ? 'Negociación de Cuotas' : 'Promesa de Pago');
-      setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'S' }));
-      return;
-    }
-    if (isPaidTipificationCode(code)) {
+  const applyTipificationOutcome = (code: string, managed: 'S' | 'N') => {
+    const outcome = telegestionOutcome(code, managed);
+    setSuccessfulContact(managed === 'S' ? 'Sí' : 'No');
+    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: managed }));
+    if (outcome === 'payment') {
       setIsPaymentOutcome(true);
-      setSuccessfulContact('Sí');
       setAgreement('Pago realizado');
-      setPaymentDate(getElSalvadorDateKey());
-      setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'S' }));
+      setPaymentDate((current) => current || getElSalvadorDateKey());
       return;
     }
     setIsPaymentOutcome(false);
-    setSuccessfulContact('No');
+    if (outcome === 'promise') {
+      setAgreement(code === '214' ? 'Negociación de Cuotas' : 'Promesa de Pago');
+      return;
+    }
     setAgreement('Sin Acuerdo');
-    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'N' }));
+  };
+
+  const handleTipificationChange = (code: string) => {
+    if (hidePaymentOptions && isPaidTipificationCode(code)) return;
+    setTipificationCode(code);
+    applyTipificationOutcome(code, defaultManagedForTipification(code));
   };
 
   const missingRequiredDynamicField = activeFields.find((field) => {
@@ -1117,20 +1115,24 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   });
 
   const isUnifiedFlow = true;
-  const tipificationFields = gestionFieldsForTipification(tipificationCode);
+  const managedFlag: 'S' | 'N' = successfulContact === 'Sí' ? 'S' : 'N';
+  const tipificationFields = gestionFieldsForTipification(tipificationCode, managedFlag);
   const isPromiseTipification = Boolean(tipificationFields?.promise);
-  const isPaidTipification = Boolean(tipificationFields?.payment);
   const isRescheduleTipification = Boolean(tipificationFields?.reschedule);
+  const isCloseTipification = Boolean(tipificationFields?.close);
+  const isEscalateTipification = Boolean(tipificationFields?.escalate);
   const isPromiseAgreement = isUnifiedFlow
     ? isPromiseTipification
     : agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas';
   const savedManagementChannel = managementType === 'Script Mensaje' ? 'WhatsApp' : managementType;
   const usesEmailForContact = savedManagementChannel === 'Email';
-  const workflowStatus = isPaymentOutcome
+  const workflowStatus = isPaymentOutcome || isCloseTipification
     ? 'Resuelto'
-    : isUnifiedFlow
-      ? isPromiseTipification ? 'Contactado' : 'Reprogramado'
-      : successfulContact === 'Sí' ? 'Contactado' : 'Reprogramado';
+    : isEscalateTipification
+      ? 'Escalado'
+      : isUnifiedFlow
+        ? isPromiseTipification ? 'Contactado' : 'Reprogramado'
+        : successfulContact === 'Sí' ? 'Contactado' : 'Reprogramado';
   const parseMoneyAmount = (value: string) => {
     let normalized = String(value || '').trim().replace(/[^\d,.-]/g, '');
     const comma = normalized.lastIndexOf(',');
@@ -1246,7 +1248,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             && isPromiseDateValid
             && Number.isFinite(amount)
             && amount > 0
-          : isRescheduleTipification && rescheduleDateIsValid
+          : isRescheduleTipification
+            ? rescheduleDateIsValid
+            : isCloseTipification || isEscalateTipification
         : successfulContact === 'Sí'
           ? isPromiseAgreement && (
               contactNameLetters > 5 &&
@@ -3081,63 +3085,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
               <span className="text-[11px] text-slate-400">Bitácora Oficial de Cobranza</span>
             </div>
 
-            {(
-              <div className="space-y-2 rounded-xl border border-violet-700/40 bg-violet-950/15 p-4">
-                <label className="block text-xs font-semibold text-slate-200">
-                  Tipo de gestión / tipificación SAN <span className="text-red-400">*</span>
-                </label>
-                <input
-                  type="search"
-                  value={tipificationQuery}
-                  onChange={(event) => setTipificationQuery(event.target.value)}
-                  placeholder="Buscar por código o descripción"
-                  aria-label="Buscar tipificación SAN"
-                  className="w-full rounded-xl glass-input px-3 py-2 text-sm"
-                />
-                <select
-                  value={tipificationCode}
-                  onChange={(event) => handleTipificationChange(event.target.value)}
-                  className="w-full rounded-xl glass-input px-3 py-2.5 text-sm"
-                  aria-label="Tipo de gestión SAN"
-                >
-                  <option value="">Selecciona una tipificación</option>
-                  {filterTelegestionTipifications(tipificationQuery).map(({ code, label }) => (
-                    <option key={code} value={code} disabled={hidePaymentOptions && isPaidTipificationCode(code)}>
-                      {code} — {label}
-                    </option>
-                  ))}
-                  {tipificationCode
-                    && !filterTelegestionTipifications(tipificationQuery).some((option) => option.code === tipificationCode)
-                    && (
-                      <option value={tipificationCode}>
-                        {tipificationCode} — {TELEGESTION_TIPIFICATIONS.find((option) => option.code === tipificationCode)?.label}
-                      </option>
-                    )}
-                </select>
-                {tipificationCode && (
-                  <div className="grid grid-cols-1 gap-2 text-[11px] text-slate-300 sm:grid-cols-2">
-                    <div><span className="text-slate-500">Cliente:</span> {client.name} ({client.code})</div>
-                    <div><span className="text-slate-500">País:</span> {client.country}</div>
-                    <div><span className="text-slate-500">Correo 1:</span> {client.email || '—'}</div>
-                    <div><span className="text-slate-500">Correo 2:</span> {client.email2 || '—'}</div>
-                    <label className="space-y-1 sm:col-span-2">
-                      <span className="block text-slate-400">Número de contacto</span>
-                      <input
-                        type="tel"
-                        value={contactPhone || client.phone1 || client.phone2 || client.celular || ''}
-                        onChange={(event) => {
-                          contactPhoneManuallyEditedRef.current = true;
-                          setContactPhone(event.target.value);
-                        }}
-                        className="w-full rounded-lg glass-input px-3 py-2 font-mono text-xs"
-                        autoComplete="tel"
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* Select contact channel before entering promise contact details */}
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-slate-300">
@@ -3566,17 +3513,46 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             )}
 
             <div className="space-y-4 border-t border-slate-800/80 pt-4">
-              <div className="space-y-2 border-t border-slate-800/80 pt-4">
+              <div className="space-y-2 rounded-xl border border-violet-700/40 bg-violet-950/15 p-4">
+                <label className="block text-xs font-semibold text-slate-200">
+                  Tipo de gestión <span className="text-red-400">*</span>
+                </label>
+                <TipificationCombobox
+                  value={tipificationCode}
+                  onSelect={handleTipificationChange}
+                  isOptionDisabled={(code) => hidePaymentOptions && isPaidTipificationCode(code)}
+                />
+                {tipificationCode && (
+                  <div className="grid grid-cols-1 gap-2 text-[11px] text-slate-300 sm:grid-cols-2">
+                    <div><span className="text-slate-500">Cliente:</span> {client.name} ({client.code})</div>
+                    <div><span className="text-slate-500">País:</span> {client.country}</div>
+                    <div><span className="text-slate-500">Correo 1:</span> {client.email || '—'}</div>
+                    <div><span className="text-slate-500">Correo 2:</span> {client.email2 || '—'}</div>
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="block text-slate-400">Número de contacto</span>
+                      <input
+                        type="tel"
+                        value={contactPhone || client.phone1 || client.phone2 || client.celular || ''}
+                        onChange={(event) => {
+                          contactPhoneManuallyEditedRef.current = true;
+                          setContactPhone(event.target.value);
+                        }}
+                        className="w-full rounded-lg glass-input px-3 py-2 font-mono text-xs"
+                        autoComplete="tel"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+              <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-300">
                   Gestionado <span className="text-red-400">*</span>
                 </label>
                 <select
-                  value={successfulContact === 'Sí' ? 'S' : 'N'}
-                  disabled={isPromiseTipification || isPaidTipification}
+                  value={managedFlag}
+                  disabled={!tipificationCode}
                   onChange={(event) => {
-                    const managed = event.target.value === 'S' ? 'Sí' : 'No';
-                    setSuccessfulContact(managed);
-                    setDynamicValues((previous) => ({ ...previous, gestionado: event.target.value }));
+                    applyTipificationOutcome(tipificationCode, event.target.value === 'S' ? 'S' : 'N');
                   }}
                   className="w-full rounded-xl glass-input px-3 py-2.5 text-sm disabled:opacity-70"
                   aria-label="Gestionado"
@@ -3585,7 +3561,15 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   <option value="N">No</option>
                 </select>
                 <p className="text-[10px] text-slate-500">
-                  Las promesas y pagos cumplidos se registran como gestionados; las demás tipificaciones permiten elegirlo.
+                  {!tipificationCode
+                    ? 'Primero elige el tipo de gestión.'
+                    : managedFlag === 'N'
+                      ? 'Sin contacto: cualquier tipificación se guarda como reprogramación en la fecha que elijas.'
+                      : isEscalateTipification
+                        ? 'Se envía al administrador y sale de tu lista. No se reprograma.'
+                        : isCloseTipification
+                          ? 'Se guarda y el cliente sale de tus listas.'
+                          : 'Si no hubo contacto, cambia a No para reprogramar.'}
                 </p>
               </div>
 
@@ -3875,6 +3859,28 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                         value={observations}
                         onChange={(event) => setObservations(event.target.value)}
                         placeholder="Ej. El cliente pidió que lo llamemos después de las 3:00 p. m."
+                        className="w-full px-3 py-2.5 text-xs rounded-xl glass-input resize-y"
+                      />
+                    </div>
+                  </div>
+                ) : isCloseTipification || isEscalateTipification ? (
+                  <div className={`rounded-xl border p-4 space-y-3 ${
+                    isEscalateTipification ? 'border-rose-700/40 bg-rose-950/20' : 'border-slate-600/50 bg-slate-900/40'
+                  }`}>
+                    <p className={`text-[11px] ${isEscalateTipification ? 'text-rose-200' : 'text-slate-300'}`}>
+                      {isEscalateTipification
+                        ? 'El cliente se escala al administrador y deja de aparecer en tus listas.'
+                        : tipificationCode === '101'
+                          ? 'El cliente queda marcado al día y sale de tus listas este mes.'
+                          : 'El cliente se cierra y no vuelve a aparecer en las listas.'}
+                    </p>
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-slate-300">Comentarios (opcional)</label>
+                      <textarea
+                        rows={3}
+                        value={observations}
+                        onChange={(event) => setObservations(event.target.value)}
+                        placeholder="Agrega el detalle de la gestión."
                         className="w-full px-3 py-2.5 text-xs rounded-xl glass-input resize-y"
                       />
                     </div>

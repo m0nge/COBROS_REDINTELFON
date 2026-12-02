@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getTelegestionTipificationLabel } from '../../shared/telegestion';
 import { Client, DynamicField, GestionAuditRecord, RealClient360Data } from '../types';
 import { createPortal } from 'react-dom';
 import { Building2, CreditCard, Download, ExternalLink, FileText, Pencil, Plus, Radio, Smartphone, Users, X } from 'lucide-react';
@@ -49,6 +50,8 @@ const SYSTEM_VALUE_KEYS = new Set([
   'pbxcall',
   'pbxtranscriptreview',
   'tipo_gestion',
+  'santipificationcode',
+  'gestionado',
 ]);
 
 function normalizeKey(value: string): string {
@@ -537,6 +540,13 @@ export const GestionReadOnlyModal: React.FC<GestionReadOnlyModalProps> = ({
               <ReadOnlyLine label="Fecha y hora de registro" value={[record.date, record.time].filter(Boolean).join(' · ')} />
               <ReadOnlyLine label="Día de agenda" value={record.scheduledForDate || values.scheduledForDate} />
               <ReadOnlyLine label="Ronda / seguimiento" value={record.callRoundLabel || values.callRoundLabel} />
+              <ReadOnlyLine
+                label="Tipificación SAN"
+                value={values.sanTipificationCode
+                  ? `${values.sanTipificationCode} · ${getTelegestionTipificationLabel(String(values.sanTipificationCode))}`
+                  : undefined}
+              />
+              <ReadOnlyLine label="Gestionado" value={values.gestionado === 'S' ? 'Sí' : values.gestionado === 'N' ? 'No' : undefined} />
               <ReadOnlyLine label="¿Hubo contacto?" value={record.contactSuccess} />
               <ReadOnlyLine label="Resultado" value={record.status || values.estado} />
               <ReadOnlyLine label="Persona con quien habló" value={contactName} />

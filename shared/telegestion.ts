@@ -45,15 +45,49 @@ export const TELEGESTION_TIPIFICATIONS = [
   { code: '404', label: 'VISITA GESTOR' },
 ] as const;
 
-export const PROMISE_TIPIFICATION_CODES = new Set(['200', '207', '214']);
-export const PAID_TIPIFICATION_CODES = new Set(['202', '209']);
+/** Fecha, monto y comprobante: the payment already happened. */
+export const PAID_TIPIFICATION_CODES = new Set(['202', '205', '206', '209', '413']);
+/** Fecha y monto de la promesa. 404 (visita gestor) only when it was managed. */
+export const PROMISE_TIPIFICATION_CODES = new Set(['200', '207', '214', '304', '404', '411', '412', '415']);
+/** Saved once and the client never returns to the agent's lists. */
+export const PERMANENT_CLOSE_TIPIFICATION_CODES = new Set(['405', '406', '409']);
+/** Saved and the client leaves the lists for the rest of the month. */
+export const CURRENT_CLIENT_TIPIFICATION_CODES = new Set(['101']);
+/** No reschedule: the client goes to the admin and leaves the agent's lists. */
+export const ESCALATE_TIPIFICATION_CODES = new Set(['103', '203']);
 
-export function isPromiseTipificationCode(code: string): boolean {
-  return PROMISE_TIPIFICATION_CODES.has(code);
+export type TelegestionOutcome = 'payment' | 'promise' | 'reschedule' | 'close' | 'escalate';
+
+function isManaged(managed: unknown): boolean {
+  const value = String(managed ?? '').trim().toUpperCase();
+  return value === 'S' || value === 'SI' || value === 'SÍ';
 }
 
-export function isPaidTipificationCode(code: string): boolean {
-  return PAID_TIPIFICATION_CODES.has(code);
+/**
+ * What a tipification asks for. Any code saved as "no gestionado" (no contact)
+ * is always a reschedule chosen by the agent.
+ */
+export function telegestionOutcome(code: string, managed: unknown): TelegestionOutcome | null {
+  if (!isKnownTelegestionTipification(code)) return null;
+  if (!isManaged(managed)) return 'reschedule';
+  if (PAID_TIPIFICATION_CODES.has(code)) return 'payment';
+  if (PROMISE_TIPIFICATION_CODES.has(code)) return 'promise';
+  if (PERMANENT_CLOSE_TIPIFICATION_CODES.has(code) || CURRENT_CLIENT_TIPIFICATION_CODES.has(code)) return 'close';
+  if (ESCALATE_TIPIFICATION_CODES.has(code)) return 'escalate';
+  return 'reschedule';
+}
+
+/** Default answer to "¿Gestionado?" when a tipification is chosen. */
+export function defaultManagedForTipification(code: string): 'S' | 'N' {
+  return telegestionOutcome(code, 'S') === 'reschedule' ? 'N' : 'S';
+}
+
+export function isPromiseTipificationCode(code: string, managed: unknown = 'S'): boolean {
+  return telegestionOutcome(code, managed) === 'promise';
+}
+
+export function isPaidTipificationCode(code: string, managed: unknown = 'S'): boolean {
+  return telegestionOutcome(code, managed) === 'payment';
 }
 
 export function getTelegestionTipificationLabel(code: string): string {
@@ -64,11 +98,15 @@ export function isKnownTelegestionTipification(code: string): boolean {
   return TELEGESTION_TIPIFICATIONS.some((option) => option.code === code);
 }
 
+function normalizeSearch(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 export function filterTelegestionTipifications(query: string) {
-  const term = query.trim().toLocaleLowerCase();
+  const term = normalizeSearch(query);
   if (!term) return [...TELEGESTION_TIPIFICATIONS];
   return TELEGESTION_TIPIFICATIONS.filter((option) =>
-    option.code.includes(term) || option.label.toLocaleLowerCase().includes(term),
+    option.code.includes(term) || normalizeSearch(option.label).includes(term),
   );
 }
 
@@ -76,16 +114,19 @@ export interface GestionFormFields {
   promise: boolean;
   payment: boolean;
   reschedule: boolean;
+  close: boolean;
+  escalate: boolean;
 }
 
-/**
- * Create and edit use the same fields. Only 202 and 209 collect a paid amount
- * and a receipt; 200, 207 and 214 collect a promise; every other real code
- * collects a reschedule date and a comment.
- */
-export function gestionFieldsForTipification(code: string): GestionFormFields | null {
-  if (!isKnownTelegestionTipification(code)) return null;
-  if (isPromiseTipificationCode(code)) return { promise: true, payment: false, reschedule: false };
-  if (isPaidTipificationCode(code)) return { promise: false, payment: true, reschedule: false };
-  return { promise: false, payment: false, reschedule: true };
+/** Create and edit use the same fields for a tipification and "gestionado" answer. */
+export function gestionFieldsForTipification(code: string, managed: unknown = 'S'): GestionFormFields | null {
+  const outcome = telegestionOutcome(code, managed);
+  if (!outcome) return null;
+  return {
+    promise: outcome === 'promise',
+    payment: outcome === 'payment',
+    reschedule: outcome === 'reschedule',
+    close: outcome === 'close',
+    escalate: outcome === 'escalate',
+  };
 }
