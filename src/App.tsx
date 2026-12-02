@@ -838,7 +838,13 @@ export default function App() {
   };
 
   // Reschedule client interaction to a business day in the intensive window.
-  const handleRescheduleClient = (clientCode: string, targetDate: string | number, reason = 'Reprogramado por Agente') => {
+  const handleRescheduleClient = async (
+    clientCode: string,
+    targetDate: string | number,
+    reason = 'Reprogramado por Agente',
+    channel = 'Llamada',
+    requestId?: string,
+  ) => {
     const today = getElSalvadorDateKey();
     const todayParts = today.split('-');
     const validDate = typeof targetDate === 'number'
@@ -846,13 +852,46 @@ export default function App() {
       : targetDate.slice(0, 10);
     const validTarget = Number(validDate.slice(8, 10));
     if (!isValidFutureRescheduleDate(validDate, today)) {
-      showToast('La fecha de reprogramación debe ser hoy o una fecha futura válida.');
+      const message = 'La fecha de reprogramación debe ser hoy o una fecha futura válida.';
+      if (requestId) throw new Error(message);
+      showToast(message);
       return;
     }
     const [scheduledYear, scheduledMonth] = validDate.split('-').map(Number);
     if (!isBusinessDayOfMonth(scheduledYear, scheduledMonth - 1, validTarget)) {
-      showToast('La reprogramación debe ser en un día hábil.');
+      const message = 'La reprogramación debe ser en un día hábil.';
+      if (requestId) throw new Error(message);
+      showToast(message);
       return;
+    }
+
+    const selectedClient = clients.find((client) =>
+      client.code === clientCode && client.country === currentCountry
+    );
+    if (requestId) {
+      if (!selectedClient) throw new Error('No se encontró el cliente para guardar la reprogramación.');
+      const nextRound = (selectedClient.callRound || 1) + 1;
+      const scheduledForDate = selectedClientForGestion?.code === clientCode
+        ? selectedClientForGestion.portfolioDateForGestion || selectedClient.scheduledDate || today
+        : selectedClient.scheduledDate || today;
+      const response = await authenticatedApiFetch('/api/cartera?action=guardar-reprogramacion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pais: currentCountry,
+          codigo_cliente: clientCode,
+          request_id: requestId,
+          fecha_agenda: scheduledForDate,
+          fecha_reprogramacion: validDate,
+          tipo_gestion: channel,
+          motivo: reason,
+          numero_llamada: nextRound,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.success) {
+        throw new Error(payload.message || 'No se pudo guardar la reprogramación en el servidor.');
+      }
     }
 
     setClients((prev) => {
@@ -879,6 +918,7 @@ export default function App() {
     });
 
     showToast(`✓ Cliente ${clientCode} reprogramado para el ${validDate}.`);
+    window.dispatchEvent(new Event('red-cobranza:audit-sync-complete'));
   };
 
   const handleScheduleFollowUp = (clientCode: string, targetDate: string, reason = 'Segunda llamada de seguimiento') => {
