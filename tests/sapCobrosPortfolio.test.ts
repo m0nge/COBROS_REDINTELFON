@@ -17,11 +17,13 @@ test('maps SV cobros codes to the matching active agents', () => {
   const clients: SapCobrosClient[] = [
     { Codigo: 'CL000001', codigocobros: 'MDCASTILLO' },
     { Codigo: 'CL000002', codigocobros: 'NBARAHONA' },
+    { Codigo: 'CL003073', gestor: 'MIRNA DALILA CASTILLO', dias_mora: 0, totalDebt: 0 },
   ];
 
   assert.deepEqual(mapSapPortfolioAssignments(clients, agents, 'SV'), [
     { pais: 'SV', codigo_cliente: 'CL000001', agente_id: 'sv-1' },
     { pais: 'SV', codigo_cliente: 'CL000002', agente_id: 'sv-2' },
+    { pais: 'SV', codigo_cliente: 'CL003073', agente_id: 'sv-1' },
   ]);
 });
 
