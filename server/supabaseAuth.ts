@@ -233,11 +233,20 @@ export async function supabaseRestRequest(
   headers.set('Authorization', `Bearer ${config.serviceRoleKey}`);
   if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
 
-  const response = await fetch(`${config.supabaseUrl}/rest/v1/${path}`, {
-    ...init,
-    headers,
-    cache: 'no-store',
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${config.supabaseUrl}/rest/v1/${path}`, {
+      ...init,
+      headers,
+      cache: 'no-store',
+    });
+  } catch {
+    throw new ApiAuthError(
+      'No se pudo conectar a la base de datos.',
+      503,
+      'DATABASE_UNAVAILABLE',
+    );
+  }
   const text = await response.text();
   let body: any = null;
   try {

@@ -6,6 +6,7 @@ import {
   buildDailyAgendaDisplaySlots,
   getDailyAgendaDisplayCounts,
   getDailyAgendaManagementBreakdown,
+  getManagementCompliancePercent,
 } from '../src/utils/dailyAgendaView.ts';
 import { preserveCompletedDailySlots } from '../src/utils/dailyAgenda.ts';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../src/utils/dailyAgendaReport.ts';
@@ -263,4 +264,22 @@ test('breaks assigned calls into valid, non-valid, and not managed without overl
   assert.match(html, /<strong>3<\/strong> válidas/);
   assert.match(html, /<strong>9<\/strong> no válidas/);
   assert.match(html, /<strong>28<\/strong> sin gestión/);
+});
+
+test('calculates compliance from valid and non-valid calls, excluding pending calls', () => {
+  assert.equal(getManagementCompliancePercent({
+    assigned: 40,
+    valid: 3,
+    notValid: 9,
+  }), 30);
+  assert.equal(getManagementCompliancePercent({
+    assigned: 3,
+    valid: 1,
+    notValid: 0,
+  }), 33.3);
+  assert.equal(getManagementCompliancePercent({
+    assigned: 0,
+    valid: 0,
+    notValid: 0,
+  }), null);
 });

@@ -54,6 +54,15 @@ export function getDailyAgendaManagementBreakdown(slots: DailyAgendaDisplaySlot[
   );
 }
 
+export function getManagementCompliancePercent(breakdown: {
+  assigned: number;
+  valid: number;
+  notValid: number;
+}): number | null {
+  if (breakdown.assigned <= 0) return null;
+  return Number((((breakdown.valid + breakdown.notValid) / breakdown.assigned) * 100).toFixed(1));
+}
+
 function recordTime(record: GestionAuditRecord): number {
   const timestamp = Date.parse(record.timestamp || '');
   if (Number.isFinite(timestamp)) return timestamp;
