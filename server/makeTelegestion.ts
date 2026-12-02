@@ -130,7 +130,6 @@ export function buildMakeTelegestionPayload(input: MakeTelegestionInput): MakeTe
   const nextCallDateTime = isPromise
     ? formatDateTime(addOneDay(promiseDateTime!.slice(0, 10)), promiseDateTime!.slice(11))
     : isReschedule ? rescheduleDateTime : null;
-  // Close and escalate codes carry no date of their own; SAN still needs one.
   const recordDateTime = isPaid ? null : promiseDateTime || rescheduleDateTime || startDateTime;
   const managed = isReschedule
     ? text(input.managed).toUpperCase() === 'S' ? 'S' : 'N'

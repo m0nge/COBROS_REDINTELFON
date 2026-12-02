@@ -22,8 +22,6 @@ test('each tipification asks for the fields of its group when managed', () => {
   const expected: Record<string, string[]> = {
     payment: ['209', '206', '413', '205', '202'],
     promise: ['207', '415', '304', '412', '411', '214', '200', '404'],
-    close: ['101', '406', '409', '405'],
-    escalate: ['103', '203'],
   };
   for (const [outcome, codes] of Object.entries(expected)) {
     for (const code of codes) {
@@ -32,7 +30,10 @@ test('each tipification asks for the fields of its group when managed', () => {
   }
   const grouped = new Set(Object.values(expected).flat());
   for (const { code } of TELEGESTION_TIPIFICATIONS) {
-    if (!grouped.has(code)) assert.deepEqual(gestionFieldsForTipification(code, 'S'), fields('reschedule'), code);
+    if (!grouped.has(code)) {
+      assert.deepEqual(gestionFieldsForTipification(code, 'S'), fields('reschedule'), code);
+      assert.equal(telegestionOutcome(code, 'S'), 'reschedule', code);
+    }
   }
   assert.equal(gestionFieldsForTipification('999', 'S'), null);
 });
@@ -46,8 +47,8 @@ test('without contact every tipification is a reschedule', () => {
 test('default managed answer follows the tipification group', () => {
   assert.equal(defaultManagedForTipification('200'), 'S');
   assert.equal(defaultManagedForTipification('413'), 'S');
-  assert.equal(defaultManagedForTipification('406'), 'S');
-  assert.equal(defaultManagedForTipification('103'), 'S');
+  assert.equal(defaultManagedForTipification('406'), 'N');
+  assert.equal(defaultManagedForTipification('103'), 'N');
   assert.equal(defaultManagedForTipification('100'), 'N');
 });
 

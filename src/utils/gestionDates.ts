@@ -123,8 +123,10 @@ export function isComplianceEligibleManagement(record: GestionAuditRecord): bool
   if (agreement === 'pago realizado' || values.paymentOutcome === 'payment_received') {
     return Boolean(
       record.status === 'Resuelto'
-      && values.paymentDate
-      && values.paymentEvidencePath,
+      && (
+        values.summaryOnly === true
+        || (values.paymentDate && values.paymentEvidencePath)
+      ),
     );
   }
   return agreement === 'promesa de pago'

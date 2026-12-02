@@ -4,7 +4,7 @@ import { Agent, Client, ClientManagementHistoryItem, Country, DynamicField, Gest
 import { authenticatedApiFetch } from '../services/authService';
 import { mergeAgentManagementHistory } from '../utils/agentManagementHistory';
 import { buildSharedAgentAuditRecords } from '../utils/sharedManagement';
-import { REMOVED_FROM_AGENT_LISTS_REASONS, getTipificationRemovalReason, type GeneralPortfolioManagementBlockReason } from '../utils/managementEligibility';
+import { REMOVED_FROM_AGENT_LISTS_REASONS, type GeneralPortfolioManagementBlockReason } from '../utils/managementEligibility';
 import {
   getAgendaEligibilityReadWarning,
   hasConfirmedAgendaSnapshot,
@@ -19,7 +19,6 @@ import {
   buildNoPromiseFollowUpCodes,
   buildOverdueUnpaidPromiseCodes,
   buildPromiseUnavailableCodes,
-  calculateDailyAgendaProgress,
   composeDailyAgenda,
   filterAgendaClientsByInvoiceEligibility,
   filterAgendaClientsByVerifiedOutstandingBalance,
@@ -32,7 +31,7 @@ import {
 } from '../utils/dailyAgenda';
 import {
   buildDailyAgendaDisplaySlots,
-  getDailyAgendaDisplayCounts,
+  getDailyAgendaManagementBreakdown,
 } from '../utils/dailyAgendaView';
 import type { DailyAgendaDisplaySlot } from '../utils/dailyAgendaView';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../utils/dailyAgendaReport';
@@ -90,6 +89,30 @@ import {
   Plus,
   Printer,
 } from 'lucide-react';
+
+type ManagementMetricTone = 'blue' | 'emerald' | 'amber' | 'violet';
+
+const managementMetricToneClasses: Record<ManagementMetricTone, string> = {
+  blue: 'border-blue-500/30 bg-blue-500/5 text-blue-300',
+  emerald: 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300',
+  amber: 'border-amber-500/30 bg-amber-500/5 text-amber-300',
+  violet: 'border-violet-500/30 bg-violet-500/5 text-violet-300',
+};
+
+function ManagementMetricCard({ label, value, detail, tone }: {
+  label: string;
+  value: number | string;
+  detail: string;
+  tone: ManagementMetricTone;
+}) {
+  return (
+    <div className={`rounded-xl border p-4 ${managementMetricToneClasses[tone]}`}>
+      <div className="text-[10px] font-bold uppercase tracking-wider">{label}</div>
+      <div className="mt-1 text-3xl font-black font-mono tabular-nums text-white">{value}</div>
+      <div className="mt-1 text-[11px] leading-snug text-slate-400">{detail}</div>
+    </div>
+  );
+}
 
 interface AgentDashboardProps {
   currentCountry: Country;
@@ -749,14 +772,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     generalPortfolioManagementBlocks.forEach((block) => {
       if (REMOVED_FROM_AGENT_LISTS_REASONS.has(block.reason)) codes.add(block.clientCode.trim().toUpperCase());
     });
-    const recordsByCode = new Map<string, GestionAuditRecord[]>();
-    agentAuditRecords.forEach((record) => {
-      const code = record.clientCode.trim().toUpperCase();
-      recordsByCode.set(code, [...(recordsByCode.get(code) || []), record]);
-    });
-    recordsByCode.forEach((records, code) => {
-      if (getTipificationRemovalReason(records, todayKey)) codes.add(code);
-    });
     return codes;
   }, [escalatedCodes, generalPortfolioManagementBlocks, agentAuditRecords, todayKey]);
   const resolvedClientCodesThisMonth = useMemo(() => new Set([
@@ -796,24 +811,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     });
     return codes;
   }, [agentAuditRecords, currentCountry, selectedMonthKey, currentMonthKey]);
-  const operationalDaysInWeek = weekDateKeys
-    .filter((dateKey) => dateKey.slice(0, 7) === selectedMonthKey)
-    .filter((dateKey) => {
-      const day = Number(dateKey.slice(8, 10));
-      return isBusinessDayOfMonth(selectedYear, selectedMonth - 1, day);
-    })
-    .filter((dateKey) => selectedMonthKey !== currentMonthKey || dateKey <= todayKey)
-    .length;
   const dailyQuota = clientsPerDay;
-  const effectiveDailyGoal = dailyQuota;
-  const targetDaysInSelectedMonth = operationalBusinessDays.filter((day) =>
-    selectedMonthKey !== currentMonthKey || day <= todayProtectedDay
-  ).length;
-  const periodGoal = selectedPeriod === 'hoy'
-    ? (isBusinessDayOfMonth(selectedYear, selectedMonth - 1, selectedDayOfMonth) ? effectiveDailyGoal : 0)
-    : selectedPeriod === 'semana'
-      ? effectiveDailyGoal * operationalDaysInWeek
-      : effectiveDailyGoal * targetDaysInSelectedMonth;
   const weekDays = weekDateKeys.map((dateKey) => {
     const weekday = new Intl.DateTimeFormat('es-SV', {
       weekday: 'short',
@@ -1554,6 +1552,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       resolvedCount: number;
       managedCount: number;
       pendingCount: number;
+      assignedCount: number;
+      validCount: number;
+      notValidCount: number;
       followUpCount: number;
     }> = [];
 
@@ -1583,7 +1584,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         clients.filter((client) => client.country === currentCountry),
         d,
       );
-      const { managedCount, pendingCount } = getDailyAgendaDisplayCounts(displayedSlots);
+      const breakdown = getDailyAgendaManagementBreakdown(displayedSlots);
+      const managedCount = breakdown.valid + breakdown.notValid;
+      const pendingCount = breakdown.notManaged;
       const dayClients = daySlots.map((s) => s.client);
       const totalDebt = dayClients.filter((c) => c.debtVerified !== false).reduce((sum, c) => sum + (c.totalDebt || 0), 0);
       const resolvedDebt = dayClients
@@ -1608,6 +1611,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         resolvedCount,
         managedCount,
         pendingCount,
+        assignedCount: breakdown.assigned,
+        validCount: breakdown.valid,
+        notValidCount: breakdown.notValid,
         followUpCount: daySlots.filter((slot) => slot.callRound >= 2).length,
       });
     }
@@ -1619,53 +1625,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const previousBusinessDay = daysDistribution[selectedDistributionIndex - 1];
   const nextBusinessDay = daysDistribution[selectedDistributionIndex + 1];
   const activeDayPlan = daysDistribution.find((day) => day.dayNumber === selectedDayOfMonth);
-  const selectedDayRecords = agentAuditRecords.filter((record) => getRecordDateKey(record) === selectedDayKey);
-  const getComplianceDate = (record: GestionAuditRecord) => {
-    return getManagementScheduledDateKey(record);
-  };
-  const periodAuditRecords = agentAuditRecords.filter((record) => {
-    if (!isComplianceEligibleManagement(record)) return false;
-    const complianceDate = getComplianceDate(record);
-    if (!complianceDate || complianceDate > todayKey || complianceDate.slice(0, 7) !== selectedMonthKey) return false;
-    if (selectedPeriod === 'hoy') return complianceDate === selectedDayKey;
-    if (selectedPeriod === 'semana') {
-      return complianceDate >= selectedWeekStartKey && complianceDate <= shiftDateKey(selectedWeekStartKey, 6);
-    }
-    return true;
-  });
-  const weeklyRecordCounts = weekDateKeys.map((dateKey) => {
-    if (dateKey > todayKey || dateKey.slice(0, 7) !== selectedMonthKey) return 0;
-    return new Set(agentAuditRecords
-      .filter((record) => isComplianceEligibleManagement(record) && getComplianceDate(record) === dateKey)
-      .map((record) => record.clientCode)).size;
-  });
-  const weeklyAgreementCounts = weekDateKeys.map((dateKey) => {
-    if (dateKey > todayKey || dateKey.slice(0, 7) !== selectedMonthKey) return 0;
-    return new Set(agentAuditRecords.filter((record) => {
-          if (!isComplianceEligibleManagement(record) || getComplianceDate(record) !== dateKey) return false;
-          const agreement = (record.agreement || '').toLocaleLowerCase();
-          return agreement === 'promesa de pago';
-        }).map((record) => record.clientCode)).size;
-  });
-  const maxWeeklyRecordCount = Math.max(1, ...weeklyRecordCounts);
-  const maxWeeklyAgreementCount = Math.max(1, ...weeklyAgreementCounts);
-  const dailyContactStats = weekDays.map((day, idx) => ({
-    day,
-    count: weeklyRecordCounts[idx],
-    x: 28 + idx * 50,
-    y: 110 - (weeklyRecordCounts[idx] / maxWeeklyRecordCount) * 75,
-  }));
-  const dailyAgreementStats = weekDays.map((day, idx) => ({
-    day,
-    count: weeklyAgreementCounts[idx],
-    x: 28 + idx * 50,
-    y: 110 - (weeklyAgreementCounts[idx] / maxWeeklyAgreementCount) * 75,
-  }));
-  const totalWeeklyAgreements = weeklyAgreementCounts.reduce((sum, count) => sum + count, 0);
-  const contactLinePath = dailyContactStats.map((d, i) => `${i === 0 ? 'M' : 'L'} ${d.x} ${d.y}`).join(' ');
-  const contactAreaPath = `${contactLinePath} L 328 110 L 28 110 Z`;
-  const agreementLinePath = dailyAgreementStats.map((d, i) => `${i === 0 ? 'M' : 'L'} ${d.x} ${d.y}`).join(' ');
-  const agreementAreaPath = `${agreementLinePath} L 328 110 L 28 110 Z`;
+  const getComplianceDate = (record: GestionAuditRecord) => getManagementScheduledDateKey(record);
   const selectedDayManagedRecords = useMemo(
     () => agentAuditRecords.filter((record) =>
       isCountableManagement(record) && getComplianceDate(record) === selectedDayKey
@@ -1678,6 +1638,18 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     ),
     [agentAuditRecords, selectedDayKey],
   );
+  const weeklyBreakdownStats = weekDateKeys.map((dateKey, index) => {
+    const day = daysDistribution.find((entry) => entry.dateKey === dateKey);
+    return {
+      dateKey,
+      day: weekDays[index],
+      assigned: day?.assignedCount || 0,
+      valid: day?.validCount || 0,
+      notValid: day?.notValidCount || 0,
+      notManaged: day?.pendingCount || 0,
+    };
+  });
+  const maxWeeklyAssigned = Math.max(1, ...weeklyBreakdownStats.map((day) => day.assigned));
   const currentCountryClients = useMemo(
     () => clients.filter((client) => client.country === currentCountry),
     [clients, currentCountry],
@@ -1736,41 +1708,36 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     [activeDayPlan?.slots, selectedDayManagedRecords, currentCountryClients, selectedDayOfMonth],
   );
   const displayedDaySlots: DailyAgendaDisplaySlot[] = monthlyStateLoaded ? liveDisplayedDaySlots : [];
-  const todayResolvedSlots = monthlyStateLoaded
-    ? new Set(selectedDayCompletionRecords.map((record) => record.clientCode)).size
+  const todayBreakdown = monthlyStateLoaded
+    ? getDailyAgendaManagementBreakdown(displayedDaySlots)
+    : { assigned: 0, valid: 0, notValid: 0, notManaged: 0 };
+  const dailyQuotaShortfall = activeDayPlan
+    ? Math.max(0, dailyQuota - todayBreakdown.assigned)
     : 0;
-  const todayPendingSlots = displayedDaySlots.filter((slot) => !slot.management).length;
-  const dailyProgress = calculateDailyAgendaProgress(
-    todayResolvedSlots,
-    displayedDaySlots.length,
-    dailyQuota,
-    Boolean(activeDayPlan),
-  );
-  const todayGoal = activeDayPlan ? dailyProgress.goal : 0;
-  const dailyQuotaShortfall = activeDayPlan ? dailyProgress.shortfall : 0;
-  const todayDailyPct = activeDayPlan ? dailyProgress.percentage : 0;
-  const summaryRecords = selectedPeriod === 'hoy' ? selectedDayCompletionRecords : periodAuditRecords;
-  const summaryClientCount = new Set(summaryRecords.map((record) => record.clientCode)).size;
-  const summaryProgressCount = selectedPeriod === 'hoy' ? todayResolvedSlots : summaryRecords.length;
-  const summaryGoal = selectedPeriod === 'hoy' ? todayGoal : periodGoal;
-  const monthlyManagedClientCount = new Set(periodAuditRecords.map((record) => record.clientCode)).size;
-  const summaryProgress = selectedPeriod === 'mes'
-    ? totalAssigned > 0
-      ? Number(((monthlyManagedClientCount / totalAssigned) * 100).toFixed(1))
-      : 0
-    : summaryGoal > 0
-      ? Number(((summaryProgressCount / summaryGoal) * 100).toFixed(1))
-      : 0;
-  const summaryProgressLabel = selectedPeriod === 'mes'
-    ? `${monthlyManagedClientCount} / ${totalAssigned} con gestión`
-    : summaryGoal > 0
-      ? `${summaryProgressCount} / ${summaryGoal}`
-      : 'Sin meta operativa';
-  const summaryProgressDescription = selectedPeriod === 'mes'
-    ? `${monthlyManagedClientCount} de ${totalAssigned} clientes con gestión en ${currentMonthLabel}`
-    : summaryGoal > 0
-      ? `Meta del periodo: ${summaryGoal} gestiones`
-      : 'Fuera de la meta fija del 1 al 21';
+  const summaryDays = daysDistribution.filter((day) => {
+    if (selectedPeriod === 'hoy') return day.dateKey === selectedDayKey;
+    if (selectedPeriod === 'semana') {
+      return day.dateKey >= selectedWeekStartKey
+        && day.dateKey <= shiftDateKey(selectedWeekStartKey, 6)
+        && day.dateKey <= todayKey;
+    }
+    return day.dateKey.slice(0, 7) === selectedMonthKey
+      && (selectedMonthKey !== currentMonthKey || day.dateKey <= todayKey);
+  });
+  const summaryBreakdown = selectedPeriod === 'hoy'
+    ? todayBreakdown
+    : summaryDays.reduce((total, day) => ({
+      assigned: total.assigned + day.assignedCount,
+      valid: total.valid + day.validCount,
+      notValid: total.notValid + day.notValidCount,
+      notManaged: total.notManaged + day.pendingCount,
+    }), { assigned: 0, valid: 0, notValid: 0, notManaged: 0 });
+  const summaryManagedCount = summaryBreakdown.valid + summaryBreakdown.notValid;
+  const summaryGoal = summaryBreakdown.assigned;
+  const summaryProgress = summaryGoal > 0
+    ? Number(((summaryManagedCount / summaryGoal) * 100).toFixed(1))
+    : 0;
+  const summaryProgressDescription = `${summaryBreakdown.valid} válidas · ${summaryBreakdown.notValid} no válidas · ${summaryBreakdown.notManaged} sin gestión`;
   const selectDayForSummary = (day: number) => {
     setSelectedDayOfMonth(day);
     setSelectedPeriod('hoy');
@@ -2288,232 +2255,80 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           </div>
         )}
 
-        {/* 3 Metric Cards + Circular Ring */}
-        <div id="mi-cartera" className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
-          {/* Card 1: agenda for the selected day, not the full portfolio */}
-          <div className="glass-panel-subtle rounded-xl p-4 flex items-center gap-4 relative overflow-hidden border border-slate-800">
-            <span className="absolute top-2 left-3 text-[10px] font-mono text-slate-500 font-bold">1</span>
-            <div className="w-12 h-12 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
-              <Users className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-slate-400">
-                {selectedDayKey === todayKey ? 'Pendientes de hoy:' : 'Pendientes del día seleccionado:'}
-              </div>
-              <div className="text-2xl font-bold font-mono text-white tabular-nums">{todayPendingSlots}</div>
-            </div>
+        <div id="mi-cartera" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-5">
+          <ManagementMetricCard
+            label="Gestiones asignadas"
+            value={monthlyStateLoaded ? summaryBreakdown.assigned : '—'}
+            detail="Cupos de la agenda del periodo"
+            tone="blue"
+          />
+          <ManagementMetricCard
+            label="Gestiones válidas"
+            value={monthlyStateLoaded ? summaryBreakdown.valid : '—'}
+            detail="Promesas, acuerdos y pagos válidos"
+            tone="emerald"
+          />
+          <ManagementMetricCard
+            label="Gestiones no válidas"
+            value={monthlyStateLoaded ? summaryBreakdown.notValid : '—'}
+            detail="Reprogramadas, no contactadas y otros resultados"
+            tone="amber"
+          />
+          <ManagementMetricCard
+            label="Sin gestión"
+            value={monthlyStateLoaded ? summaryBreakdown.notManaged : '—'}
+            detail="Pendientes de gestionar"
+            tone="violet"
+          />
+        </div>
+        <div className="mb-6 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-200">Avance del periodo</span>
+            <span className="font-mono text-slate-300">
+              {monthlyStateLoaded ? `${summaryManagedCount} de ${summaryGoal} gestionadas · ${summaryProgress}%` : 'Cargando agenda…'}
+            </span>
           </div>
-
-          {/* Card 2: Gestiones registradas en el periodo */}
-          <div className="glass-panel-subtle rounded-xl p-4 flex items-center gap-4 relative overflow-hidden border border-slate-800">
-            <span className="absolute top-2 left-3 text-[10px] font-mono text-slate-500 font-bold">2</span>
-            <div className="w-12 h-12 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <PhoneCall className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-slate-400">
-                Gestiones {selectedPeriod === 'hoy'
-                  ? selectedDayKey === todayKey ? 'de hoy' : 'del día seleccionado'
-                  : selectedPeriod === 'semana' ? 'de la semana' : 'del mes'}:
-              </div>
-                <div className="text-2xl font-bold font-mono text-white tabular-nums">
-                  {monthlyStateLoaded ? summaryProgressCount : '—'}
-                </div>
-            </div>
+          <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-violet-400 transition-all"
+              style={{ width: `${Math.min(100, summaryProgress)}%` }}
+            />
           </div>
-
-          {/* Card 3: Clientes con gestión en el periodo */}
-          <div className="glass-panel-subtle rounded-xl p-4 flex items-center gap-4 relative overflow-hidden border border-slate-800">
-            <span className="absolute top-2 left-3 text-[10px] font-mono text-slate-500 font-bold">3</span>
-            <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-              <Clock className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-slate-400">Clientes con gestión en el periodo:</div>
-                <div className="text-2xl font-bold font-mono text-white tabular-nums">
-                  {monthlyStateLoaded ? summaryClientCount : '—'}
-                </div>
-            </div>
-          </div>
-
-          {/* Card 4: avance real contra la meta configurada */}
-          <div className="glass-panel-subtle rounded-xl p-4 flex items-center justify-between gap-3 border border-purple-500/30 bg-gradient-to-br from-purple-950/30 via-slate-900/90 to-slate-900 relative overflow-hidden">
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-purple-400 animate-pulse"></span>
-                <span className="text-[10px] font-bold text-purple-300 uppercase tracking-wider">
-                  {selectedPeriod === 'mes'
-                    ? 'Efectividad de cartera'
-                    : `Progreso ${selectedPeriod === 'hoy'
-                      ? selectedDayKey === todayKey ? 'de hoy' : 'del día seleccionado'
-                      : 'de la semana'}`}
-                </span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-950 text-purple-300 border border-purple-800 font-mono">
-                  {monthlyStateLoaded ? summaryProgressLabel : 'Agenda cargando…'}
-                </span>
-              </div>
-              <div className="text-3xl font-black font-mono text-transparent bg-clip-text bg-gradient-to-r from-purple-300 via-pink-300 to-emerald-400 tabular-nums">
-                {!monthlyStateLoaded
-                  ? '—'
-                  : selectedPeriod === 'mes' || summaryGoal > 0
-                    ? `${summaryProgress}%`
-                    : '—'}
-              </div>
-              <div className="text-xs text-slate-400 font-mono">
-                {monthlyStateLoaded ? summaryProgressDescription : 'Cargando datos de la agenda.'}
-              </div>
-            </div>
-
-            <div className="relative w-16 h-16 shrink-0 flex items-center justify-center">
-              <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                <path
-                  className="text-slate-800"
-                  strokeWidth="3.5"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-                <path
-                  className="text-purple-400"
-                  strokeDasharray={`${Math.min(100, summaryProgress)}, 100`}
-                  strokeWidth="3.5"
-                  strokeLinecap="round"
-                  stroke="currentColor"
-                  fill="none"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                />
-              </svg>
-              <div className="absolute text-[10px] font-bold text-purple-300">
-                {summaryGoal > 0 && summaryProgress >= 100 ? '✓' : '↗'}
-              </div>
-            </div>
-          </div>
+          <div className="mt-2 text-[11px] text-slate-400">{summaryProgressDescription}</div>
         </div>
 
-        {/* Charts Row: Tasa de contacto & Tasa de acuerdos (Slide 3) */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-slate-800/80">
-          {/* Chart 1: Tasa de contacto */}
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-200">Gestiones registradas esta semana</h3>
-                <div className="text-[11px] text-slate-400 mt-0.5">Conteo de registros con fecha real</div>
+        <div className="border-t border-slate-800/80 pt-4">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-200">Desglose diario de la semana</h3>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                Cada barra muestra asignadas: válidas + no válidas + sin gestión.
               </div>
-              <span className="text-[11px] font-mono text-blue-400 font-medium">
-                {weeklyRecordCounts.reduce((sum, count) => sum + count, 0)} gestiones
-              </span>
             </div>
-            
-            {/* SVG Line Chart for Mon-Fri */}
-            <div className="h-40 w-full relative">
-              <svg className="w-full h-full" viewBox="0 0 400 120" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="contactGradient" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.3" />
-                    <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.0" />
-                  </linearGradient>
-                </defs>
-                {/* Grid lines */}
-                <line x1="0" y1="10" x2="400" y2="10" stroke="#334155" strokeWidth="0.5" strokeDasharray="3 3" />
-                <line x1="0" y1="45" x2="400" y2="45" stroke="#334155" strokeWidth="0.5" strokeDasharray="3 3" />
-                <line x1="0" y1="80" x2="400" y2="80" stroke="#334155" strokeWidth="0.5" strokeDasharray="3 3" />
-                <line x1="0" y1="110" x2="400" y2="110" stroke="#334155" strokeWidth="0.8" />
-                
-                {/* Area and Line */}
-                <path
-                  d={contactAreaPath}
-                  fill="url(#contactGradient)"
-                />
-                <path
-                  d={contactLinePath}
-                  fill="none"
-                  stroke="#3b82f6"
-                  strokeWidth="2.5"
-                />
-                
-                {/* Data points */}
-                {dailyContactStats.map((d) => (
-                  <circle
-                    key={d.day}
-                    cx={d.x}
-                    cy={d.y}
-                    r={d.count > 0 ? 5 : 3.5}
-                    fill={d.count > 0 ? '#60a5fa' : '#475569'}
-                    stroke="#0f172a"
-                    strokeWidth="2"
-                  />
-                ))}
-              </svg>
-            </div>
-            
-            <div className="flex justify-between text-[11px] font-mono text-slate-400 mt-2 px-6">
-              {dailyContactStats.map((d) => (
-                <span key={d.day} className={d.count > 0 ? 'text-blue-400 font-bold' : ''}>
-                  {d.day} ({d.count})
-                </span>
-              ))}
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[10px] font-medium text-slate-300">
+              <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />Válidas</span>
+              <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-amber-400" />No válidas</span>
+              <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-violet-400" />Sin gestión</span>
             </div>
           </div>
-
-          {/* Chart 2: Tasa de acuerdos (esta semana) */}
-          <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-200">Promesas y acuerdos esta semana</h3>
-                <div className="text-[11px] text-slate-400 mt-0.5">Conteo de gestiones con acuerdo registrado</div>
-              </div>
-              <span className="text-[11px] font-mono text-amber-400 font-medium">{totalWeeklyAgreements} acuerdos</span>
-            </div>
-
-            {/* SVG Line Chart for Agreements */}
-            <div className="h-40 w-full relative">
-              <svg className="w-full h-full" viewBox="0 0 400 120" preserveAspectRatio="none">
-                <defs>
-                  <linearGradient id="agreeGradient" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.3" />
-                    <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.0" />
-                  </linearGradient>
-                </defs>
-                {/* Grid lines */}
-                <line x1="0" y1="10" x2="400" y2="10" stroke="#334155" strokeWidth="0.5" strokeDasharray="3 3" />
-                <line x1="0" y1="45" x2="400" y2="45" stroke="#334155" strokeWidth="0.5" strokeDasharray="3 3" />
-                <line x1="0" y1="80" x2="400" y2="80" stroke="#334155" strokeWidth="0.5" strokeDasharray="3 3" />
-                <line x1="0" y1="110" x2="400" y2="110" stroke="#334155" strokeWidth="0.8" />
-                
-                {/* Area and Line */}
-                <path
-                  d={agreementAreaPath}
-                  fill="url(#agreeGradient)"
-                />
-                <path
-                  d={agreementLinePath}
-                  fill="none"
-                  stroke="#f59e0b"
-                  strokeWidth="2.5"
-                />
-                
-                {/* Data points */}
-                {dailyAgreementStats.map((d) => (
-                  <circle
-                    key={d.day}
-                    cx={d.x}
-                    cy={d.y}
-                    r={d.count > 0 ? 5 : 3.5}
-                    fill={d.count > 0 ? '#fbbf24' : '#475569'}
-                    stroke="#0f172a"
-                    strokeWidth="2"
-                  />
-                ))}
-              </svg>
-            </div>
-
-            <div className="flex justify-between text-[11px] font-mono text-slate-400 mt-2 px-6">
-              {dailyAgreementStats.map((d) => (
-                <span key={d.day} className={d.count > 0 ? 'text-amber-400 font-bold' : ''}>
-                  {d.day} ({d.count})
+          <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            {weeklyBreakdownStats.map((day) => (
+              <div key={day.dateKey} className="grid grid-cols-[2.5rem_minmax(0,1fr)_2rem] items-center gap-3">
+                <span className="text-[11px] font-semibold text-slate-300">{day.day}</span>
+                <div
+                  className="flex h-3 overflow-hidden rounded-full bg-slate-800"
+                  aria-label={`${day.day}: ${day.assigned} asignadas, ${day.valid} válidas, ${day.notValid} no válidas, ${day.notManaged} sin gestión`}
+                >
+                  <div className="h-full bg-emerald-400" style={{ width: `${(day.valid / maxWeeklyAssigned) * 100}%` }} />
+                  <div className="h-full bg-amber-400" style={{ width: `${(day.notValid / maxWeeklyAssigned) * 100}%` }} />
+                  <div className="h-full bg-violet-400" style={{ width: `${(day.notManaged / maxWeeklyAssigned) * 100}%` }} />
+                </div>
+                <span className="text-right font-mono text-xs font-bold text-slate-200">{day.assigned}</span>
+                <span className="col-span-3 -mt-2 pl-[3.25rem] text-[10px] text-slate-500">
+                  {day.valid} válidas · {day.notValid} no válidas · {day.notManaged} sin gestión
                 </span>
-              ))}
-            </div>
+              </div>
+            ))}
           </div>
         </div>
       </section>
@@ -2623,178 +2438,84 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             </div>
           </div>
 
-          {/* Daily KPIs Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Día de Gestión</span>
-              <div className="text-lg font-black font-mono text-white mt-1">
-                {activeDayPlan?.dateStr || `${String(selectedDayOfMonth).padStart(2, '0')} ${currentMonthShort}`}
-                <span className="text-xs text-blue-400 font-normal">({activeDayPlan?.weekdayName || selectedWeekdayLabel})</span>
-              </div>
-              <span className="text-[11px] text-slate-400">
-                Día {selectedDayOfMonth} del mes
-                {!activeDayPlan && <span className="text-amber-300"> · Día no hábil</span>}
-              </span>
-            </div>
+          {/* Daily breakdown matches the summary cards above. */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <ManagementMetricCard
+              label="Gestiones asignadas"
+              value={monthlyStateLoaded ? todayBreakdown.assigned : '—'}
+              detail="Cupos de la agenda del día"
+              tone="blue"
+            />
+            <ManagementMetricCard
+              label="Gestiones válidas"
+              value={monthlyStateLoaded ? todayBreakdown.valid : '—'}
+              detail="Promesas, acuerdos y pagos válidos"
+              tone="emerald"
+            />
+            <ManagementMetricCard
+              label="Gestiones no válidas"
+              value={monthlyStateLoaded ? todayBreakdown.notValid : '—'}
+              detail="Reprogramadas, no contactadas y otros resultados"
+              tone="amber"
+            />
+            <ManagementMetricCard
+              label="Sin gestión"
+              value={monthlyStateLoaded ? todayBreakdown.notManaged : '—'}
+              detail="Pendientes de gestionar"
+              tone="violet"
+            />
+          </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Agenda del día seleccionado</span>
-              <div className="text-lg font-black font-mono text-blue-400 mt-1">
-                {monthlyStateLoaded ? displayedDaySlots.length : '—'} <span className="text-xs text-slate-400 font-normal">
-                  {displayedDaySlots.length === 1 ? 'cliente' : 'clientes'}
+          {monthlyStateLoaded && activeDayPlan && selectedDayKey >= todayKey && !monthlyStateError && dailyQuotaShortfall > 0 && (
+            <div className="rounded-xl border border-amber-800/60 bg-amber-950/20 px-4 py-3 text-[11px] text-amber-200">
+              Meta de {dailyQuota}: hay {todayBreakdown.assigned} gestiones asignadas para este día. Faltan {dailyQuotaShortfall}; no se duplican clientes ni se inventan gestiones.
+              {selectedDayAgendaComposition && (
+                <span className="mt-1 block text-amber-200/80">
+                  Candidatos: mora {selectedDayAgendaComposition.counts.mora} · promesa vencida {selectedDayAgendaComposition.counts.overduePromise}
+                  {' '}· reprogramación vencida {selectedDayAgendaComposition.counts.dueReschedule} · pagados o bloqueados {selectedDayAgendaComposition.counts.excludedPaid}
+                  {' '}· saldo cero/desconocido {selectedDayAgendaComposition.counts.excludedZeroOrUnknownBalance} · sin gestor {selectedDayAgendaComposition.counts.excludedNoManager}
+                  {' '}· duplicados {selectedDayAgendaComposition.counts.excludedDuplicate}.
                 </span>
-              </div>
-              <span className="text-[11px] text-slate-400">
-                <span className="text-emerald-300 font-semibold">{monthlyStateLoaded ? todayResolvedSlots : '—'} gestionados</span>
-                {' · '}
-                <span className="text-blue-300 font-semibold">{monthlyStateLoaded ? todayPendingSlots : '—'} pendientes</span>
-                {activeDayPlan && (
-                  <>
-                    {' · '}
-                    <span className={activeDayPlan.criticalCount > 0 ? 'text-red-400 font-semibold' : 'text-slate-400'}>
-                      {activeDayPlan.criticalCount > 0 ? `${activeDayPlan.criticalCount} llamadas críticas` : 'Mora controlada'}
-                    </span>
-                    {activeDayPlan.followUpCount > 0 && (
-                      <span className="text-amber-300 font-semibold"> · {activeDayPlan.followUpCount} seguimientos por mora</span>
-                    )}
-                  </>
-                )}
-              </span>
-              {monthlyStateLoaded
-                && activeDayPlan
-                && selectedDayKey >= todayKey
-                && !monthlyStateError
-                && dailyQuotaShortfall > 0 && (
-                  <span className="mt-1 block text-[10px] leading-tight text-amber-300">
-                    Meta de {dailyQuota}: hay {displayedDaySlots.length} gestiones asignadas para este día.
-                    Faltan {dailyQuotaShortfall}. No se duplican clientes ni se inventan gestiones.
-                    {selectedDayAgendaComposition && (
-                      <span className="block">
-                        Candidatos: mora {selectedDayAgendaComposition.counts.mora}
-                        {' · '}promesa vencida {selectedDayAgendaComposition.counts.overduePromise}
-                        {' · '}reprogramación vencida {selectedDayAgendaComposition.counts.dueReschedule}
-                        {' · '}al día excluidos {selectedDayAgendaComposition.counts.positiveBalanceWithoutMora}
-                        . Excluidos: pagados o bloqueados {selectedDayAgendaComposition.counts.excludedPaid}
-                        {' · '}saldo cero o desconocido {selectedDayAgendaComposition.counts.excludedZeroOrUnknownBalance}
-                        {' · '}sin gestor {selectedDayAgendaComposition.counts.excludedNoManager}
-                        {' · '}duplicados {selectedDayAgendaComposition.counts.excludedDuplicate}.
-                      </span>
-                    )}
-                    {agendaEligibilityStats && (
-                      <span className="block">
-                        {agendaEligibilityStats.assignedClientCount !== null
-                          ? `Cartera asignada: ${agendaEligibilityStats.assignedClientCount}. `
-                          : ''}
-                        Factura pendiente anterior: {agendaEligibilityStats.priorInvoiceClientCount}.
-                        Mora positiva verificada: {agendaEligibilityStats.eligibleClientCount}.
-                      </span>
-                    )}
-                    {agendaRefreshSummary && agendaRefreshSummary.attempted > 0 && agendaRefreshSummary.checked === 0 && (
-                      <span className="block">
-                        SAN está verificando {agendaRefreshSummary.attempted} clientes; la agenda se actualiza sola al terminar.
-                      </span>
-                    )}
-                    {agendaRefreshSummary && agendaRefreshSummary.checked > 0 && (
-                      <span className="block">
-                        SAN verificó {agendaRefreshSummary.checked} de {agendaRefreshSummary.attempted};
-                        {' '}no disponibles: {agendaRefreshSummary.unavailable}.
-                      </span>
-                    )}
-                  </span>
-                )}
+              )}
+              {agendaEligibilityStats && (
+                <span className="mt-1 block text-amber-200/80">
+                  Cartera asignada: {agendaEligibilityStats.assignedClientCount ?? '—'} · Factura pendiente anterior: {agendaEligibilityStats.priorInvoiceClientCount}
+                  {' '}· Mora positiva verificada: {agendaEligibilityStats.eligibleClientCount}.
+                </span>
+              )}
             </div>
+          )}
 
-            <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Monto a Cobrar del Día Seleccionado</span>
-              <div className="text-lg font-black font-mono text-emerald-400 mt-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Día de gestión</div>
+              <div className="mt-1 text-lg font-black font-mono text-white">
+                {activeDayPlan?.dateStr || `${String(selectedDayOfMonth).padStart(2, '0')} ${currentMonthShort}`}
+                <span className="ml-2 text-xs font-normal text-blue-300">{activeDayPlan?.weekdayName || selectedWeekdayLabel} · Día {selectedDayOfMonth}</span>
+              </div>
+              {!activeDayPlan && <div className="mt-1 text-[11px] text-amber-300">Día no hábil; no hay agenda planificada.</div>}
+              {activeDayPlan && (
+                <div className="mt-1 text-[11px] text-slate-400">
+                  {activeDayPlan.criticalCount > 0 ? `${activeDayPlan.criticalCount} llamadas críticas` : 'Mora controlada'}
+                  {activeDayPlan.followUpCount > 0 ? ` · ${activeDayPlan.followUpCount} seguimientos por mora` : ''}
+                </div>
+              )}
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Monto a cobrar</div>
+              <div className="mt-1 text-lg font-black font-mono text-emerald-300">
                 {activeDayPlan
-                  ? activeDayPlan.clients.every((c) => c.debtVerified === false)
+                  ? activeDayPlan.clients.every((client) => client.debtVerified === false)
                     ? 'Pendiente SAN'
                     : `$${activeDayPlan.totalDebt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
                   : '—'}
               </div>
-              <span className="text-[11px] text-slate-400">
-                 {activeDayPlan
-                   ? activeDayPlan.clients.every((c) => c.debtVerified === false)
-                     ? 'Saldo pendiente de sincronizar'
-                     : 'Suma de saldos SAP verificados'
-                   : 'Sin monto de agenda'}
-              </span>
-            </div>
-
-            {/* Card 4: Progreso de Hoy con Porcentaje Grande en la Esquina (Rendimiento del Agente) */}
-            <div className="p-3.5 rounded-xl bg-gradient-to-br from-purple-950/50 via-slate-900/90 to-slate-900 border border-purple-500/40 shadow-lg shadow-purple-950/25 relative overflow-hidden flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] text-purple-300 uppercase tracking-wider font-bold flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse"></span>
-                  Progreso del día seleccionado
-                </span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                  todayDailyPct >= 100
-                    ? 'bg-emerald-950 text-emerald-300 border-emerald-600/60'
-                    : todayDailyPct >= 50
-                    ? 'bg-blue-950 text-blue-300 border-blue-600/60'
-                    : 'bg-purple-950 text-purple-300 border-purple-700/60'
-                }`}>
-                  Rendimiento
-                </span>
-              </div>
-
-              {/* PORCENTAJE GRANDE EN LA ESQUINA */}
-              <div className="flex items-baseline justify-between mt-1.5">
-                <div className="text-3xl sm:text-4xl font-black font-mono tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-purple-400 via-pink-300 to-emerald-400">
-                  {monthlyStateLoaded && todayGoal > 0 ? `${todayDailyPct}%` : '—'}
-                </div>
-                <div className="text-right">
-                  <span className="text-xs font-mono font-bold text-white">
-                    {!monthlyStateLoaded
-                      ? '—'
-                      : activeDayPlan
-                        ? todayGoal > 0
-                          ? <>{todayResolvedSlots} <span className="text-slate-400 font-normal">/ {todayGoal}</span></>
-                          : <>{todayResolvedSlots} <span className="text-slate-400 font-normal">registradas</span></>
-                        : <>{todayResolvedSlots} <span className="text-slate-400 font-normal">registradas</span></>}
-                  </span>
-                  <span className="block text-[10px] text-slate-400">gestiones</span>
-                </div>
-              </div>
-
-              {/* Barra de progreso */}
-              <div className="mt-2 space-y-1">
-                <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                  <div
-                    style={{ width: `${activeDayPlan ? Math.min(100, Math.max(0, todayDailyPct)) : 0}%` }}
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      todayDailyPct >= 100
-                        ? 'bg-emerald-400'
-                        : todayDailyPct >= 50
-                        ? 'bg-blue-400'
-                        : 'bg-gradient-to-r from-purple-400 to-pink-400'
-                    }`}
-                  ></div>
-                </div>
-                <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                  <span>{!monthlyStateLoaded
-                    ? 'Agenda cargando…'
-                    : activeDayPlan
-                      ? todayGoal > 0
-                        ? `${todayPendingSlots} restantes`
-                        : selectedDayOfMonth >= PROMISE_FOLLOWUP_START_DAY
-                          ? 'Sin seguimientos pendientes'
-                          : 'Sin clientes elegibles'
-                      : 'Sin agenda para este día'}</span>
-                  <span className="text-purple-300 font-semibold">
-                    {!monthlyStateLoaded
-                      ? '—'
-                      : activeDayPlan
-                        ? todayGoal > 0
-                          ? todayDailyPct >= 100 ? 'Trabajo asignado completo' : `${(100 - todayDailyPct).toFixed(1)}% pendiente`
-                          : selectedDayOfMonth >= PROMISE_FOLLOWUP_START_DAY
-                            ? 'Sin seguimientos pendientes'
-                            : 'Sin asignaciones'
-                        : 'No aplica'}
-                  </span>
-                </div>
+              <div className="mt-1 text-[11px] text-slate-400">
+                {activeDayPlan
+                  ? activeDayPlan.clients.every((client) => client.debtVerified === false)
+                    ? 'Saldo pendiente de sincronizar'
+                    : 'Suma de saldos SAP verificados'
+                  : 'Sin monto de agenda'}
               </div>
             </div>
           </div>
