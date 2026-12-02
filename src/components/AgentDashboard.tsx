@@ -1923,7 +1923,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     return true;
   });
 
-  const portfolioClients = agentClients;
+  const portfolioClients = authoritativeAgentClients;
   const filterPortfolioClients = (source: Client[]) => source.filter((c) => {
     if (selectedRangeFilter !== 'TODOS' && (c.debtVerified === false || c.moraRange !== selectedRangeFilter)) return false;
     if (stateFilter !== 'TODOS' && c.state !== stateFilter) return false;
