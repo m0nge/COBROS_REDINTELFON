@@ -82,7 +82,13 @@ interface GestionModalProps {
   onUpdateClientData?: (clientCode: string, updates: Partial<Client>) => void;
   dynamicFields: DynamicField[];
   scripts?: MessageScript[];
-  onRescheduleClient?: (clientCode: string, targetDate: string, reason?: string) => void;
+  onRescheduleClient?: (
+    clientCode: string,
+    targetDate: string,
+    reason: string,
+    channel: string,
+    requestId: string,
+  ) => Promise<void>;
 }
 
 type ReclamoSla = {
@@ -727,6 +733,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   // Rescheduling Dialog State
   const [showRescheduleDialog, setShowRescheduleDialog] = useState<boolean>(false);
   const [rescheduleReason, setRescheduleReason] = useState<string>('Reprogramado por agente');
+  const [isSavingReschedule, setIsSavingReschedule] = useState(false);
+  const [rescheduleSaveError, setRescheduleSaveError] = useState('');
+  const rescheduleRequest = useRef<{ signature: string; id: string } | null>(null);
 
   // Validation state (Slide 6)
   const [validationReport, setValidationReport] = useState<{
@@ -4221,6 +4230,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
               <p className="font-semibold text-white mb-1">{aiEvaluation.feedback}</p>
             </div>
 
+            <div className="rounded-xl border border-red-500/30 bg-red-950/20 px-3.5 py-3 text-[11px] leading-relaxed text-red-100">
+              Esta promesa todavía no se ha guardado. Si confirmas la reprogramación, se registrará como “Sin Acuerdo” y quedará para la fecha elegida.
+            </div>
+
             {/* Criteria Checklist */}
             <div className="space-y-2 p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-xs">
               <span className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold block">
@@ -4311,6 +4324,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   La gestión aparecerá en la agenda del día elegido y quedará registrada como Reprogramada.
                 </p>
 
+                {rescheduleSaveError && (
+                  <p className="text-[11px] text-red-300" role="alert">{rescheduleSaveError}</p>
+                )}
+
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
@@ -4321,17 +4338,37 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!isValidFutureRescheduleDate(rescheduleDate, todayKey)}
-                    onClick={() => {
-                      if (onRescheduleClient && rescheduleDate) {
-                        onRescheduleClient(client.code, rescheduleDate, rescheduleReason);
+                    disabled={!onRescheduleClient || !isValidFutureRescheduleDate(rescheduleDate, todayKey) || isSavingReschedule}
+                    onClick={async () => {
+                      if (!onRescheduleClient || !rescheduleDate) return;
+                      const signature = JSON.stringify([client.code, rescheduleDate, rescheduleReason, managementType]);
+                      if (rescheduleRequest.current?.signature !== signature) {
+                        rescheduleRequest.current = { signature, id: crypto.randomUUID() };
                       }
-                      setShowAIReviewDialog(false);
-                      onClose();
+                      setIsSavingReschedule(true);
+                      setRescheduleSaveError('');
+                      try {
+                        await onRescheduleClient(
+                          client.code,
+                          rescheduleDate,
+                          rescheduleReason,
+                          managementType,
+                          rescheduleRequest.current.id,
+                        );
+                        rescheduleRequest.current = null;
+                        setShowAIReviewDialog(false);
+                        onClose();
+                      } catch (error) {
+                        setRescheduleSaveError(error instanceof Error
+                          ? error.message
+                          : 'No se pudo guardar la reprogramación. La gestión sigue en la lista.');
+                      } finally {
+                        setIsSavingReschedule(false);
+                      }
                     }}
                     className="flex-1 py-2 px-3 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-40 shadow-md shadow-blue-600/30"
                   >
-                    Confirmar e Incorporar a Lista Diaria
+                    {isSavingReschedule ? 'Guardando reprogramación…' : 'Confirmar e Incorporar a Lista Diaria'}
                   </button>
                 </div>
               </div>

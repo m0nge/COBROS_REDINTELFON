@@ -14,6 +14,7 @@ import pagoRealizadoHandler from '../server/routes/pagoRealizado.js';
 import corroborarPromesaHandler from '../server/routes/corroborarPromesa.js';
 import syncLocalAuditHandler from '../server/routes/syncLocalAudit.js';
 import updateManagementHandler from '../server/routes/updateManagement.js';
+import saveRescheduleHandler from '../server/routes/saveReschedule.js';
 import {
   listPbxCallsHandler,
   pbxAudioHandler,
@@ -270,6 +271,7 @@ export default async function handler(req: any, res: any) {
   if (action === 'corroborar-promesa') return corroborarPromesaHandler(req, res);
   if (action === 'pago-realizado') return pagoRealizadoHandler(req, res);
   if (action === 'editar-gestion') return updateManagementHandler(req, res);
+  if (action === 'guardar-reprogramacion') return saveRescheduleHandler(req, res);
   if (action === 'sync-gestiones') return syncLocalAuditHandler(req, res);
   if (action === 'pbx-calls') return listPbxCallsHandler(req, res);
   if (action === 'pbx-saved-audio') return pbxSavedManagementAudioTicketHandler(req, res);
