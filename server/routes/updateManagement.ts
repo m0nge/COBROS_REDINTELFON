@@ -21,8 +21,7 @@ import {
 import { buildMakeTelegestionPayload, sendMakeTelegestion } from '../makeTelegestion.js';
 import {
   isKnownTelegestionTipification,
-  isPaidTipificationCode,
-  isPromiseTipificationCode,
+  telegestionOutcome,
 } from '../../shared/telegestion.js';
 
 type Country = 'SV' | 'GT';
@@ -167,15 +166,18 @@ export default async function handler(req: any, res: any) {
     if (!isKnownTelegestionTipification(tipificationCode)) {
       return res.status(422).json({ success: false, error: 'INVALID_TIPIFICATION' });
     }
-    const expectsPromise = isPromiseTipificationCode(tipificationCode);
-    const expectsPaid = isPaidTipificationCode(tipificationCode);
+    const managedValue = text(submittedValues?.gestionado, 2) || (contact === 'Si' ? 'S' : 'N');
+    const outcome = telegestionOutcome(tipificationCode, managedValue);
+    const expectsPromise = outcome === 'promise';
+    const expectsPaid = outcome === 'payment';
+    const expectsReschedule = outcome === 'reschedule';
     if (
       expectsPromise !== isPromiseAgreement
       || expectsPaid !== (agreement === 'Pago realizado')
     ) {
       return res.status(422).json({ success: false, error: 'TIPIFICATION_RESULT_MISMATCH' });
     }
-    if (!expectsPromise && !expectsPaid && !validDate(submittedValues?.rescheduleDate)) {
+    if (expectsReschedule && !validDate(submittedValues?.rescheduleDate)) {
       return res.status(422).json({ success: false, error: 'TIPIFICATION_RESCHEDULE_REQUIRED' });
     }
 
@@ -215,7 +217,11 @@ export default async function handler(req: any, res: any) {
       periodMonth: text(submittedValues.periodMonth, 7),
       contactChannel: channel,
       tipo_gestion: channel,
-      estado: agreement === 'Pago realizado' ? 'Resuelto' : contact === 'Si' ? 'Contactado' : 'Reprogramado',
+      estado: agreement === 'Pago realizado' || outcome === 'close'
+        ? 'Resuelto'
+        : outcome === 'escalate'
+          ? 'Escalado'
+          : expectsReschedule ? 'Reprogramado' : 'Contactado',
     };
     const scheduledForDate = validDate(values.scheduledForDate);
     if (!scheduledForDate) {
@@ -389,9 +395,11 @@ export default async function handler(req: any, res: any) {
     }
 
     if (agreement !== 'Pago realizado') values.periodMonth = scheduledForDate.slice(0, 7);
-    values.estado = agreement === 'Pago realizado'
+    values.estado = agreement === 'Pago realizado' || outcome === 'close'
       ? 'Resuelto'
-      : contact === 'Si' ? 'Contactado' : 'Reprogramado';
+      : outcome === 'escalate'
+        ? 'Escalado'
+        : expectsReschedule ? 'Reprogramado' : 'Contactado';
 
     const { body: updatedId } = await supabaseRestRequest('rpc/update_management_record', {
       method: 'POST',
@@ -430,11 +438,11 @@ export default async function handler(req: any, res: any) {
       username: text(savedAgent?.email, 200) || text(context.agent.email, 200) || text(context.agent.nombre, 200),
       timestamp: startedAt,
       tipificationCode,
-      managed: contact === 'Si' ? 'S' : 'N',
+      managed: managedValue,
       comment: observations,
       promiseDate: expectsPromise ? deadlineDate || undefined : undefined,
       promiseAmount: expectsPromise ? amount : 0,
-      rescheduleDate: !expectsPromise && !expectsPaid ? text(values.rescheduleDate, 10) : undefined,
+      rescheduleDate: expectsReschedule ? text(values.rescheduleDate, 10) : undefined,
       paymentDate: expectsPaid ? text(values.paymentDate, 10) : undefined,
       paymentAmount: expectsPaid ? Number(values.paymentAmount) : 0,
       email1: text(values.correo1, 320) || text(client?.correo, 320) || null,

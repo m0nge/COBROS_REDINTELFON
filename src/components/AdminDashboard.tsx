@@ -5,6 +5,7 @@ import { INITIAL_MESSAGE_SCRIPTS } from '../data/mockData';
 import { ScriptsLibraryPanel } from './ScriptsLibraryPanel';
 import { AgentDashboard } from './AgentDashboard';
 import { GestionReadOnlyModal } from './GestionReadOnlyModal';
+import { getTelegestionTipificationLabel } from '../../shared/telegestion';
 import { ClientManagementHistory } from './ClientManagementHistory';
 import { filterAgentAuditRecordsForSelectedDay } from '../utils/adminAuditFilters';
 import {
@@ -1965,6 +1966,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-950/70 text-blue-300 border border-blue-800">
                             {r.agreement}
                           </span>
+                          {r.dynamicValues?.sanTipificationCode ? (
+                            <span className="mt-1 block text-[10px] text-violet-300" title="Tipificación SAN">
+                              {String(r.dynamicValues.sanTipificationCode)} · {getTelegestionTipificationLabel(String(r.dynamicValues.sanTipificationCode))}
+                            </span>
+                          ) : null}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-100 whitespace-nowrap">
                           {r.committedAmount ? `$${Number(r.committedAmount).toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '-'}
@@ -2234,6 +2240,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-950/70 text-blue-300 border border-blue-800">
                                     {r.agreement}
                                   </span>
+                                  {r.dynamicValues?.sanTipificationCode ? (
+                                    <span className="mt-1 block text-[10px] text-violet-300" title="Tipificación SAN">
+                                      {String(r.dynamicValues.sanTipificationCode)} · {getTelegestionTipificationLabel(String(r.dynamicValues.sanTipificationCode))}
+                                    </span>
+                                  ) : null}
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-100 whitespace-nowrap">
                                   {r.committedAmount ? `$${Number(r.committedAmount).toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '-'}

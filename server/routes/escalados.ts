@@ -115,6 +115,36 @@ async function escalate(context: any, country: Country, body: Record<string, unk
   return { escalation: Array.isArray(inserted) ? inserted[0] : null, alreadyEscalated: false };
 }
 
+/**
+ * 103 ILOCALIZABLE and 203 SIN VOLUNTAD DE PAGO go straight to the admin,
+ * without the two-attempt minimum of a manual escalation.
+ */
+export async function escalateByTipification(
+  context: any,
+  country: Country,
+  clientCode: string,
+  tipificationLabel: string,
+) {
+  const client = await loadClient(country, clientCode, context);
+  const clientId = text(client.id);
+  const existing = await loadOpenEscalation(clientId, context);
+  if (existing) return { escalation: existing, alreadyEscalated: true };
+  const { body: inserted } = await supabaseRestRequest('escalaciones_criticas', {
+    method: 'POST',
+    headers: { Prefer: 'return=representation' },
+    body: JSON.stringify({
+      cliente_id: clientId,
+      agente_id: context.agent.id,
+      monto_deuda: Number(client.total_deuda) || 0,
+      dias_mora: Math.max(0, Math.round(Number(client.dias_mora) || 0)),
+      departamento_destino: 'Administración de Cobros',
+      motivo: `Tipificación SAN: ${tipificationLabel}`.slice(0, 1000),
+      estado: 'Escalado',
+    }),
+  }, context);
+  return { escalation: Array.isArray(inserted) ? inserted[0] : null, alreadyEscalated: false };
+}
+
 async function importCriticalClients(context: any, country: Country, body: Record<string, unknown>) {
   if (context.agent.rol !== 'admin') {
     throw new ApiAuthError('Se requiere un perfil de administrador.', 403, 'ADMIN_REQUIRED');
@@ -291,7 +321,7 @@ async function manageClassicEscalation(context: any, country: Country, body: Rec
   if (tipificationCode && !isKnownTelegestionTipification(tipificationCode)) {
     throw new ApiAuthError('La tipificación SAN no es válida.', 422, 'INVALID_TIPIFICATION');
   }
-  if (tipificationCode && isPromiseTipificationCode(tipificationCode) !== isPromise) {
+  if (tipificationCode && isPromiseTipificationCode(tipificationCode, dynamicValues.gestionado ?? (contact === 'Si' ? 'S' : 'N')) !== isPromise) {
     throw new ApiAuthError('La tipificación no coincide con el resultado de la gestión.', 422, 'TIPIFICATION_RESULT_MISMATCH');
   }
   const today = elSalvadorDateKey();

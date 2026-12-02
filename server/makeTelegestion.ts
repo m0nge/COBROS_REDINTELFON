@@ -1,8 +1,4 @@
-import {
-  isKnownTelegestionTipification,
-  isPaidTipificationCode,
-  isPromiseTipificationCode,
-} from '../shared/telegestion.js';
+import { telegestionOutcome } from '../shared/telegestion.js';
 
 export type MakeTelegestionInput = {
   clientCode: string;
@@ -105,14 +101,16 @@ function formatStartDateTime(value: string): string | null {
 export function buildMakeTelegestionPayload(input: MakeTelegestionInput): MakeTelegestionPayload | null {
   const code = text(input.tipificationCode);
   const startDateTime = formatStartDateTime(input.timestamp);
-  if (!isKnownTelegestionTipification(code) || !startDateTime) return null;
+  const outcome = telegestionOutcome(code, input.managed);
+  if (!outcome || !startDateTime) return null;
 
-  const isPromise = isPromiseTipificationCode(code);
-  const isPaid = isPaidTipificationCode(code);
+  const isPromise = outcome === 'promise';
+  const isPaid = outcome === 'payment';
+  const isReschedule = outcome === 'reschedule';
   const promiseDateTime = isPromise
     ? formatDateTime(text(input.promiseDate), text(input.promiseTime))
     : null;
-  const rescheduleDateTime = !isPromise && !isPaid
+  const rescheduleDateTime = isReschedule
     ? formatDateTime(text(input.rescheduleDate))
     : null;
   const paymentDateTime = isPaid
@@ -125,13 +123,18 @@ export function buildMakeTelegestionPayload(input: MakeTelegestionInput): MakeTe
 
   if (
     (isPromise && (!promiseDateTime || Number(promiseAmount) <= 0))
-    || (!isPromise && !isPaid && !rescheduleDateTime)
+    || (isReschedule && !rescheduleDateTime)
     || (isPaid && (!paymentDateTime || Number(recoveredAmount) <= 0))
   ) return null;
 
   const nextCallDateTime = isPromise
     ? formatDateTime(addOneDay(promiseDateTime!.slice(0, 10)), promiseDateTime!.slice(11))
-    : isPaid ? null : rescheduleDateTime;
+    : isReschedule ? rescheduleDateTime : null;
+  // Close and escalate codes carry no date of their own; SAN still needs one.
+  const recordDateTime = isPaid ? null : promiseDateTime || rescheduleDateTime || startDateTime;
+  const managed = isReschedule
+    ? text(input.managed).toUpperCase() === 'S' ? 'S' : 'N'
+    : 'S';
   return {
     codigo_cliente: text(input.clientCode).toUpperCase(),
     nombre_cliente: text(input.clientName),
@@ -140,10 +143,10 @@ export function buildMakeTelegestionPayload(input: MakeTelegestionInput): MakeTe
     fecha_inicio: startDateTime,
     tipo_gestion: code,
     comentario: text(input.comment),
-    gestionado: isPromise || isPaid ? 'S' : text(input.managed).toUpperCase() === 'S' ? 'S' : 'N',
+    gestionado: managed,
     proxima_llamada: nextCallDateTime,
     monto_promesa: promiseAmount,
-    fecha_promesa: promiseDateTime || rescheduleDateTime,
+    fecha_promesa: recordDateTime,
     monto_recuperado: recoveredAmount,
     correo1: text(input.email1) || null,
     correo2: text(input.email2) || null,

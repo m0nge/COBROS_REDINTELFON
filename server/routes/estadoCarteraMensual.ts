@@ -16,7 +16,10 @@ import {
   filterAgendaCodesByPositiveMora,
   getAgendaRefreshPlan,
 } from '../agendaEligibility.js';
-import { getGeneralPortfolioManagementBlockReason } from '../../src/utils/managementEligibility.js';
+import {
+  REMOVED_FROM_AGENT_LISTS_REASONS,
+  getGeneralPortfolioManagementBlockReason,
+} from '../../src/utils/managementEligibility.js';
 
 const AGENDA_REFRESH_WAIT_MS = 20000;
 const agendaRefreshScans = new Map<string, ReturnType<typeof scanAssignedPortfolioBalances>>();
@@ -333,10 +336,33 @@ async function loadGeneralPortfolioManagementBlocks(
     }
   }
 
-  return [...recordsByCode].flatMap(([clientCode, records]) => {
+  const openEscalationCodes = new Set<string>();
+  for (let index = 0; index < clientIds.length; index += 100) {
+    const params = new URLSearchParams({
+      select: 'cliente_id,estado',
+      cliente_id: `in.(${clientIds.slice(index, index + 100).join(',')})`,
+      estado: 'neq.Cerrado',
+      limit: '1000',
+    });
+    const { body } = await supabaseRestRequest(`escalaciones_criticas?${params.toString()}`);
+    if (!Array.isArray(body)) throw new Error('GENERAL_PORTFOLIO_ESCALATION_LOOKUP_FAILED');
+    for (const row of body) {
+      const clientCode = codeById.get(String(row.cliente_id || ''));
+      if (clientCode) openEscalationCodes.add(clientCode);
+    }
+  }
+
+  const blocks = [...recordsByCode].flatMap(([clientCode, records]) => {
     const reason = getGeneralPortfolioManagementBlockReason(records, todayKey);
+    if (reason === 'client_closed') return [{ clientCode, reason }];
+    if (openEscalationCodes.has(clientCode)) return [{ clientCode, reason: 'escalated' }];
     return reason ? [{ clientCode, reason }] : [];
   });
+  const blockedCodes = new Set(blocks.map((block) => block.clientCode));
+  openEscalationCodes.forEach((clientCode) => {
+    if (!blockedCodes.has(clientCode)) blocks.push({ clientCode, reason: 'escalated' });
+  });
+  return blocks;
 }
 
 export default async function handler(req: any, res: any) {
@@ -685,12 +711,19 @@ export default async function handler(req: any, res: any) {
         );
       }
     }
-    const visibleAgendaEligibleCodes = assignedCodesForStates
+    const removedFromListsCodes = new Set(
+      generalPortfolioManagementBlocks
+        .filter((block) => REMOVED_FROM_AGENT_LISTS_REASONS.has(block.reason))
+        .map((block) => block.clientCode),
+    );
+    const visibleAgendaEligibleCodes = (assignedCodesForStates
       ? agendaEligibleCodes.filter((code) => assignedCodesForStates?.has(code))
-      : context.agent.rol === 'admin' ? agendaEligibleCodes : [];
-    const visibleAgendaHistoricalEligibleCodes = assignedCodesForStates
+      : context.agent.rol === 'admin' ? agendaEligibleCodes : [])
+      .filter((code) => !removedFromListsCodes.has(code));
+    const visibleAgendaHistoricalEligibleCodes = (assignedCodesForStates
       ? agendaHistoricalEligibleCodes.filter((code) => assignedCodesForStates?.has(code))
-      : context.agent.rol === 'admin' ? agendaHistoricalEligibleCodes : [];
+      : context.agent.rol === 'admin' ? agendaHistoricalEligibleCodes : [])
+      .filter((code) => !removedFromListsCodes.has(code));
     return res.status(200).json({
       success: true,
       states: visibleStates,
@@ -698,6 +731,7 @@ export default async function handler(req: any, res: any) {
       previousMonthPaidCodes,
       generalPortfolioManagementBlocks,
       generalPortfolioManagementBlocksVerified,
+      removedFromListsCodes: [...removedFromListsCodes].sort(),
       assignedClientCodes: assignedCodesForStates
         ? [...assignedCodesForStates].sort()
         : null,
