@@ -5,6 +5,7 @@ import type { ScheduledCallSlot } from '../src/utils/moraLogic.ts';
 import {
   buildDailyAgendaDisplaySlots,
   getDailyAgendaDisplayCounts,
+  getDailyAgendaManagementBreakdown,
 } from '../src/utils/dailyAgendaView.ts';
 import { preserveCompletedDailySlots } from '../src/utils/dailyAgenda.ts';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../src/utils/dailyAgendaReport.ts';
@@ -184,6 +185,8 @@ test('exports completed details and safely escapes print report content', () => 
   const client = makeClient('CL1');
   const record = makeRecord('CL1', '2026-11-04T14:00:00.000Z', {
     observations: '<script>alert("x")</script>',
+    deadlineDate: '2026-11-07',
+    committedAmount: 100,
     contactName: 'Ana & Luis',
     contactPhone: '555-0100',
     dynamicValues: {
@@ -205,9 +208,59 @@ test('exports completed details and safely escapes print report content', () => 
   });
 
   assert.equal(rows[0].Estado, 'Gestionado');
+  assert.match(String(rows[0].Clasificación), /Válida/);
   assert.equal(rows[0]['Persona de contacto'], 'Ana & Luis');
   assert.equal(rows[0]['Fecha de pago'], '2026-11-04');
   assert.equal(rows[0].Comprobante, 'recibo.pdf');
   assert.match(html, /&lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /private\/path/);
+  assert.match(html, /válidas · promesas \/ pagos/);
+  assert.match(html, /no válidas · reprogramaciones \/ no contacto/);
+});
+
+test('breaks assigned calls into valid, non-valid, and not managed without overlap', () => {
+  const clients = Array.from({ length: 40 }, (_, index) => makeClient(`CL${index + 1}`));
+  const validRecords = [
+    makeRecord('CL1', '2026-11-04T14:00:00.000Z', {
+      agreement: 'Promesa de Pago', deadlineDate: '2026-11-07', committedAmount: 100,
+      dynamicValues: { sanTipificationCode: '200', gestionado: 'S' },
+    }),
+    makeRecord('CL2', '2026-11-04T14:10:00.000Z', {
+      agreement: 'Negociación de Cuotas', deadlineDate: '2026-11-07', committedAmount: 100,
+      dynamicValues: { sanTipificationCode: '214', gestionado: 'S' },
+    }),
+    makeRecord('CL3', '2026-11-04T14:20:00.000Z', {
+      agreement: 'Pago realizado', status: 'Resuelto',
+      dynamicValues: { sanTipificationCode: '209', gestionado: 'S', paymentOutcome: 'payment_received', summaryOnly: true },
+    }),
+  ];
+  const nonValidRecords = ['100', '101', '103', '203', '405', '406', '409', '204', '201'].map((code, index) =>
+    makeRecord(`CL${index + 4}`, `2026-11-04T14:${String(30 + index).padStart(2, '0')}:00.000Z`, {
+      contactSuccess: 'No', agreement: 'Sin Acuerdo', status: 'Reprogramado',
+      dynamicValues: { sanTipificationCode: code, gestionado: 'N', rescheduleDate: '2026-11-06' },
+    }),
+  );
+  const slots = clients.map((client, index) => makeSlot(client, index + 1));
+  const displayed = buildDailyAgendaDisplaySlots(slots, [...validRecords, ...nonValidRecords], clients, 4);
+
+  const breakdown = getDailyAgendaManagementBreakdown(displayed);
+  assert.deepEqual(breakdown, {
+    assigned: 40,
+    valid: 3,
+    notValid: 9,
+    notManaged: 28,
+  });
+  assert.equal(breakdown.valid + breakdown.notValid + breakdown.notManaged, breakdown.assigned);
+
+  const rows = buildDailyAgendaReportRows(displayed, 'El Salvador');
+  const html = createDailyAgendaPrintHtml(rows, {
+    agentName: 'Mirna',
+    countryLabel: 'El Salvador',
+    dateLabel: '01 de diciembre de 2026',
+    dateKey: '2026-12-01',
+  });
+  assert.match(html, /<strong>40<\/strong> asignadas/);
+  assert.match(html, /<strong>3<\/strong> válidas/);
+  assert.match(html, /<strong>9<\/strong> no válidas/);
+  assert.match(html, /<strong>28<\/strong> sin gestión/);
 });

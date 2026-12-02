@@ -79,18 +79,20 @@ test('maps payment-completed classifications without including the private recei
   assert.equal('paymentEvidencePath' in (payload || {}), false);
 });
 
-test('builds the SAN payload for close and escalate codes with today as the date', () => {
+test('former close and escalation codes now save as reschedules', () => {
   for (const code of ['101', '405', '406', '409', '103', '203']) {
     const payload = buildMakeTelegestionPayload({
       ...baseInput,
       tipificationCode: code,
+      managed: 'N',
       promiseDate: undefined,
       promiseAmount: undefined,
+      rescheduleDate: '2026-06-20',
     });
     assert.equal(payload?.tipo_gestion, code);
-    assert.equal(payload?.gestionado, 'S');
-    assert.equal(payload?.fecha_promesa, '2026-06-15 10:00');
-    assert.equal(payload?.proxima_llamada, null);
+    assert.equal(payload?.gestionado, 'N');
+    assert.equal(payload?.fecha_promesa, '2026-06-20 10:00');
+    assert.equal(payload?.proxima_llamada, '2026-06-20 10:00');
     assert.equal(payload?.monto_promesa, '0');
     assert.equal(payload?.monto_recuperado, '0');
   }

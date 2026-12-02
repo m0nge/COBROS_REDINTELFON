@@ -1,5 +1,7 @@
 import type { Client, GestionAuditRecord } from '../types';
 import type { ScheduledCallSlot } from './moraLogic';
+import { isComplianceEligibleManagement } from './gestionDates';
+import { telegestionOutcome } from '../../shared/telegestion';
 
 export interface DailyAgendaDisplaySlot extends ScheduledCallSlot {
   management?: GestionAuditRecord;
@@ -13,6 +15,42 @@ export function getDailyAgendaDisplayCounts(slots: DailyAgendaDisplaySlot[]) {
       return counts;
     },
     { managedCount: 0, pendingCount: 0 },
+  );
+}
+
+export function isDailyManagementValid(record: GestionAuditRecord): boolean {
+  const values = record.dynamicValues || {};
+  const code = String(values.sanTipificationCode || '').trim();
+  if (!code) return isComplianceEligibleManagement(record);
+
+  const outcome = telegestionOutcome(code, values.gestionado ?? record.contactSuccess);
+  if (outcome === 'payment') return isComplianceEligibleManagement(record);
+  if (outcome !== 'promise' || record.aiVerdict === 'Inválida') return false;
+
+  const contact = record.contactSuccess
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLocaleLowerCase();
+  return contact === 'si'
+    && Boolean(record.deadlineDate || values.deadlineDate || values.promiseDate)
+    && Number(record.committedAmount ?? values.promiseAmount) > 0;
+}
+
+export function getDailyAgendaManagementBreakdown(slots: DailyAgendaDisplaySlot[]) {
+  return slots.reduce(
+    (counts, slot) => {
+      counts.assigned += 1;
+      if (!slot.management) {
+        counts.notManaged += 1;
+      } else if (isDailyManagementValid(slot.management)) {
+        counts.valid += 1;
+      } else {
+        counts.notValid += 1;
+      }
+      return counts;
+    },
+    { assigned: 0, valid: 0, notValid: 0, notManaged: 0 },
   );
 }
 

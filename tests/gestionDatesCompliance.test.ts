@@ -61,3 +61,14 @@ test('a verified paid record counts only with its payment date and receipt', () 
     dynamicValues: { paymentOutcome: 'payment_received', paymentDate: '2026-11-16' },
   }), false);
 });
+
+
+test('counts sanitized payment summaries without exposing receipt data', () => {
+  const summary: GestionAuditRecord = {
+    ...baseRecord,
+    agreement: 'Pago realizado',
+    status: 'Resuelto',
+    dynamicValues: { paymentOutcome: 'payment_received', summaryOnly: true },
+  };
+  assert.equal(isComplianceEligibleManagement(summary), true);
+});

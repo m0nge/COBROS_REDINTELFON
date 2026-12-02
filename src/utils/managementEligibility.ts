@@ -10,12 +10,6 @@ export type GeneralPortfolioManagementRecord = {
   dynamicValues?: Record<string, unknown> | null;
 };
 
-import {
-  CURRENT_CLIENT_TIPIFICATION_CODES,
-  PERMANENT_CLOSE_TIPIFICATION_CODES,
-  telegestionOutcome,
-} from '../../shared/telegestion.js';
-
 export type GeneralPortfolioManagementBlockReason =
   | 'client_closed'
   | 'escalated'
@@ -26,34 +20,6 @@ export type GeneralPortfolioManagementBlockReason =
 
 /** Reasons that take the client out of every agent list, not only one day. */
 export const REMOVED_FROM_AGENT_LISTS_REASONS = new Set<string>(['client_closed', 'escalated', 'client_current']);
-
-/**
- * Tipifications that end the agent's work on a client: baja, fallecido and
- * proceso de baja for good; ilocalizable and sin voluntad de pago go to the
- * admin; cliente al día for the rest of the month.
- */
-export function getTipificationRemovalReason(
-  records: Iterable<GeneralPortfolioManagementRecord>,
-  todayKey: string,
-): 'client_closed' | 'escalated' | 'client_current' | null {
-  const ordered = [...records].sort((left, right) => recordTime(left) - recordTime(right));
-  const monthKey = todayKey.slice(0, 7);
-  let currentThisMonth = false;
-  for (const record of ordered) {
-    if (record.aiVerdict === 'Inválida') continue;
-    const values = record.dynamicValues || {};
-    const code = String(values.sanTipificationCode || '').trim();
-    if (telegestionOutcome(code, values.gestionado) !== 'close') continue;
-    if (PERMANENT_CLOSE_TIPIFICATION_CODES.has(code)) return 'client_closed';
-    const recordMonth = String(values.periodMonth || values.scheduledForDate || record.timestamp || '').slice(0, 7);
-    if (CURRENT_CLIENT_TIPIFICATION_CODES.has(code) && recordMonth === monthKey) currentThisMonth = true;
-  }
-  const latestValues = ordered.at(-1)?.dynamicValues || {};
-  if (telegestionOutcome(String(latestValues.sanTipificationCode || '').trim(), latestValues.gestionado) === 'escalate') {
-    return 'escalated';
-  }
-  return currentThisMonth ? 'client_current' : null;
-}
 
 function isDateKey(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -106,8 +72,6 @@ export function getGeneralPortfolioManagementBlockReason(
   todayKey: string,
 ): GeneralPortfolioManagementBlockReason {
   const ordered = [...records].sort((left, right) => recordTime(left) - recordTime(right));
-  const removalReason = getTipificationRemovalReason(ordered, todayKey);
-  if (removalReason) return removalReason;
   let latestPaymentTime = -1;
   let latestPromise: GeneralPortfolioManagementRecord | undefined;
 

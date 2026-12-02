@@ -49,13 +49,6 @@ export const TELEGESTION_TIPIFICATIONS = [
 export const PAID_TIPIFICATION_CODES = new Set(['202', '205', '206', '209', '413']);
 /** Fecha y monto de la promesa. 404 (visita gestor) only when it was managed. */
 export const PROMISE_TIPIFICATION_CODES = new Set(['200', '207', '214', '304', '404', '411', '412', '415']);
-/** Saved once and the client never returns to the agent's lists. */
-export const PERMANENT_CLOSE_TIPIFICATION_CODES = new Set(['405', '406', '409']);
-/** Saved and the client leaves the lists for the rest of the month. */
-export const CURRENT_CLIENT_TIPIFICATION_CODES = new Set(['101']);
-/** No reschedule: the client goes to the admin and leaves the agent's lists. */
-export const ESCALATE_TIPIFICATION_CODES = new Set(['103', '203']);
-
 export type TelegestionOutcome = 'payment' | 'promise' | 'reschedule' | 'close' | 'escalate';
 
 function isManaged(managed: unknown): boolean {
@@ -72,8 +65,6 @@ export function telegestionOutcome(code: string, managed: unknown): TelegestionO
   if (!isManaged(managed)) return 'reschedule';
   if (PAID_TIPIFICATION_CODES.has(code)) return 'payment';
   if (PROMISE_TIPIFICATION_CODES.has(code)) return 'promise';
-  if (PERMANENT_CLOSE_TIPIFICATION_CODES.has(code) || CURRENT_CLIENT_TIPIFICATION_CODES.has(code)) return 'close';
-  if (ESCALATE_TIPIFICATION_CODES.has(code)) return 'escalate';
   return 'reschedule';
 }
 

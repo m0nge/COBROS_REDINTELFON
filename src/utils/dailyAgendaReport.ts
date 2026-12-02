@@ -1,5 +1,6 @@
 import type { GestionAuditRecord } from '../types';
-import type { DailyAgendaDisplaySlot } from './dailyAgendaView';
+import { isDailyManagementValid, type DailyAgendaDisplaySlot } from './dailyAgendaView';
+import { getTelegestionTipificationLabel } from '../../shared/telegestion';
 
 export type DailyAgendaReportRow = Record<string, string | number>;
 
@@ -24,6 +25,8 @@ const TECHNICAL_DYNAMIC_KEYS = new Set([
   'paymentmadeby',
   'paymentamount',
   'paymentsanmonthamount',
+  'santipificationcode',
+  'gestionado',
 ]);
 
 function valueText(value: unknown): string {
@@ -62,6 +65,14 @@ export function buildDailyAgendaReportRows(
       'Nombre Cliente': record?.clientName || slot.client.name,
       País: countryLabel,
       Estado: record ? 'Gestionado' : 'Pendiente',
+      Clasificación: !record
+        ? 'Sin gestión'
+        : isDailyManagementValid(record)
+          ? 'Válida · promesa / pago'
+          : 'No válida · reprogramación / no contacto',
+      'Tipificación SAN': record && values.sanTipificationCode
+        ? `${String(values.sanTipificationCode)} · ${getTelegestionTipificationLabel(String(values.sanTipificationCode))}`
+        : '',
       Ronda: slot.callRoundLabel,
       'Días Mora': slot.client.debtVerified === false ? 'Pendiente de consultar en SAN' : Number(slot.client.daysArrears || 0),
       'Saldo SAN': slot.client.debtVerified === false ? 'Pendiente de consultar en SAN' : Number(slot.client.totalDebt || 0),
@@ -102,8 +113,9 @@ export function createDailyAgendaPrintHtml(
     dateKey: string;
   },
 ): string {
-  const managedCount = rows.filter((row) => row.Estado === 'Gestionado').length;
-  const pendingCount = rows.length - managedCount;
+  const validCount = rows.filter((row) => String(row.Clasificación).startsWith('Válida')).length;
+  const notValidCount = rows.filter((row) => String(row.Clasificación).startsWith('No válida')).length;
+  const notManagedCount = rows.filter((row) => row.Clasificación === 'Sin gestión').length;
   const fixedFields = new Set(['Turno', 'Hora', 'Código Cliente', 'Nombre Cliente', 'País', 'Estado']);
   const cards = rows.map((row) => {
     const fields = Object.entries(row)
@@ -139,8 +151,12 @@ export function createDailyAgendaPrintHtml(
     button.secondary { color: #334155; background: #e2e8f0; }
     h1 { margin: 0; font-size: 22px; }
     .meta { margin: 5px 0 14px; color: #475569; }
-    .totals { display: flex; gap: 12px; margin-bottom: 18px; }
-    .total { border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 12px; background: #fff; }
+    .totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+    .total { border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; background: #fff; }
+    .total strong { display: block; font-size: 20px; }
+    .total.valid { border-color: #6ee7b7; color: #047857; }
+    .total.invalid { border-color: #fcd34d; color: #b45309; }
+    .total.pending { border-color: #93c5fd; color: #1d4ed8; }
     .record { margin: 0 0 10px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; background: #fff; break-inside: avoid; }
     .record header { display: flex; align-items: flex-start; gap: 10px; }
     .turn { min-width: 32px; color: #1d4ed8; font-weight: 700; }
@@ -160,7 +176,7 @@ export function createDailyAgendaPrintHtml(
       .record { border-color: #cbd5e1; }
       main { max-width: none; }
     }
-    @media (max-width: 650px) { body { padding: 14px; } .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; } }
+    @media (max-width: 650px) { body { padding: 14px; } .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-left: 0; } .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   </style>
 </head>
 <body>
@@ -168,7 +184,12 @@ export function createDailyAgendaPrintHtml(
     <div class="toolbar"><button onclick="window.print()">Imprimir / Guardar como PDF</button><button class="secondary" onclick="window.close()">Cerrar</button></div>
     <h1>Lista de gestión diaria</h1>
     <p class="meta">${escapeHtml(metadata.dateLabel)} · ${escapeHtml(metadata.countryLabel)} · ${escapeHtml(metadata.agentName)}</p>
-    <div class="totals"><div class="total"><strong>${rows.length}</strong> clientes</div><div class="total"><strong>${managedCount}</strong> gestionados</div><div class="total"><strong>${pendingCount}</strong> pendientes</div></div>
+    <div class="totals">
+      <div class="total"><strong>${rows.length}</strong> asignadas</div>
+      <div class="total valid"><strong>${validCount}</strong> válidas · promesas / pagos</div>
+      <div class="total invalid"><strong>${notValidCount}</strong> no válidas · reprogramaciones / no contacto</div>
+      <div class="total pending"><strong>${notManagedCount}</strong> sin gestión</div>
+    </div>
     ${cards || '<p>No hay registros para esta fecha.</p>'}
   </main>
 </body>
