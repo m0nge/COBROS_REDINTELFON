@@ -15,6 +15,8 @@ import syncClientesHandler from '../api/sync-clientes';
 import syncContactosHandler from '../api/sync-contactos';
 import { listPbxCallsHandler, pbxAudioHandler } from './routes/pbxCalls';
 import { startDailySapCobrosSync } from './dailySapCobrosSync.js';
+import dailyReportSnapshotHandler from './routes/dailyReportSnapshot.js';
+import { startDailyManagementReportJob } from './dailyManagementReports.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -39,6 +41,7 @@ app.all('/api/configuracion/campos', (req, res) => configurationFieldsHandler(re
 app.all('/api/evaluar-gestion', (req, res) => evaluationHandler(req, res));
 app.all('/api/pbx/calls', (req, res) => listPbxCallsHandler(req, res));
 app.all('/api/pbx/audio', (req, res) => pbxAudioHandler(req, res));
+app.all('/api/daily-report/snapshot', (req, res) => dailyReportSnapshotHandler(req, res));
 app.all('/api/*', (req, res) => catchAllApiHandler(req, res));
 
 app.use(express.static(path.join(appRoot, 'dist')));
@@ -55,5 +58,6 @@ server.on('error', (error) => {
 });
 
 startDailySapCobrosSync();
+startDailyManagementReportJob();
 
 export default app;

@@ -9,7 +9,8 @@ La aplicación se ejecuta como un servicio Node.js en el puerto `3000`. El front
 3. Configura un dominio HTTPS para el servicio `cobranza-red` en el puerto interno `3000`.
 4. Agrega las variables indicadas abajo. Marca las variables sensibles como secretas/encriptadas.
 5. Marca `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` como disponibles durante el build: Vite las incorpora al frontend al compilar. Si cambian, vuelve a construir la imagen.
-6. Despliega y espera a que el health check de `/api/health` quede en estado saludable.
+6. Antes del primer despliegue con reportes diarios, ejecuta `supabase_daily_agenda_reports.sql` en el SQL Editor del proyecto Supabase.
+7. Despliega y espera a que el health check de `/api/health` quede en estado saludable.
 
 No publiques el puerto `3000` directamente en el host; Coolify debe enrutar el dominio al puerto interno del contenedor.
 
@@ -29,6 +30,11 @@ No publiques el puerto `3000` directamente en el host; Coolify debe enrutar el d
 | `PBX_API_USERNAME` | Opcional, runtime | Usuario de la API PBX |
 | `PBX_API_PASSWORD` | Opcional, runtime | Contraseña de la API PBX; guárdala como secreto |
 | `RECLAMOS_API_KEY` | Opcional, runtime | Acceso a la API de reclamos |
+| `SMTP_HOST` | Reportes diarios | Servidor SMTP; guárdalo como secreto |
+| `SMTP_PORT` | Reportes diarios | Puerto SMTP (465 con TLS implícito o puerto con STARTTLS) |
+| `SMTP_USER` | Reportes diarios | Usuario SMTP; guárdalo como secreto |
+| `SMTP_PASSWORD` | Reportes diarios | Contraseña SMTP; guárdala como secreto |
+| `SMTP_FROM` | Opcional, runtime | Remitente visible; si falta se usa `SMTP_USER` |
 
 `.env.example` enumera los nombres sin valores. No subas un `.env` real al repositorio ni compartas secretos por chat.
 
@@ -50,6 +56,10 @@ Puedes reemplazar `CRON_SECRET` aunque no recuerdes el valor anterior. Configura
 También puedes reemplazar `CLIENTES_SYNC_TOKEN`. Actualízalo en el servicio y en el encabezado Bearer de cualquier proceso externo que llame a `/api/sync-clientes` o `/api/sync-contactos`; vuelve a desplegar o reiniciar el servicio. Si no usas esos endpoints, puedes dejar esa variable vacía.
 
 Usa valores aleatorios largos, guárdalos como secretos en Coolify y no los incluyas en el ZIP ni en el repositorio. Los horarios cron (`0 6 * * *` y `0 18 * * *`) son independientes de estos tokens; si solo quieres cambiar la hora, conserva las rutas y confirma la zona horaria.
+
+## Reporte diario de gestiones
+
+El servidor envía a las 7:00 a. m. (zona `America/El_Salvador`) el reporte de la fecha anterior. No requiere una tarea cron separada. El HTML lleva el logo RED, los totales de asignadas, gestionadas, válidas, no válidas, sin gestión y cumplimiento, además de la tabla de detalle. Cada agente debe haber cargado su agenda en el sistema durante el día para que quede guardada la foto de esa jornada que usará el envío. Los destinatarios y copias confirmados están definidos en el servidor.
 
 ## Ejecución local
 
