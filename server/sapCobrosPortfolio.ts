@@ -74,21 +74,13 @@ function normalizedIdentity(value: unknown): string {
     .replace(/[^A-Z0-9]/g, '');
 }
 
-function ownerIdentities(client: SapCobrosClient): string[] {
-  return [client.codigocobros, client.gestor]
-    .flatMap((value) => cleanText(value).split(/[;/|,]+/))
-    .map(normalizedIdentity)
-    .filter(Boolean);
-}
-
-function agentIdentities(agent: SapPortfolioAgent): string[] {
-  const email = cleanText(agent.email).split('@')[0];
-  const rawName = cleanText(agent.name || agent.nombre)
+function identityAliases(value: unknown): string[] {
+  const rawName = cleanText(value)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
   const words = rawName.match(/[A-Z0-9]+/g) || [];
-  const aliases = [rawName, email].map(normalizedIdentity).filter(Boolean);
+  const aliases = [normalizedIdentity(rawName)].filter(Boolean);
   const firstWord = words[0];
   if (!firstWord) return [...new Set(aliases)];
   for (let index = 1; index < words.length; index += 1) {
@@ -96,6 +88,21 @@ function agentIdentities(agent: SapPortfolioAgent): string[] {
     aliases.push(`${words.slice(0, index).map((word) => word[0]).join('')}${words[index]}`);
   }
   return [...new Set(aliases)];
+}
+
+function ownerIdentities(client: SapCobrosClient): string[] {
+  return [client.codigocobros, client.gestor]
+    .flatMap((value) => cleanText(value).split(/[;/|,]+/))
+    .flatMap(identityAliases)
+    .filter(Boolean);
+}
+
+function agentIdentities(agent: SapPortfolioAgent): string[] {
+  const email = cleanText(agent.email).split('@')[0];
+  return [...new Set([
+    ...identityAliases(agent.name || agent.nombre),
+    normalizedIdentity(email),
+  ].filter(Boolean))];
 }
 
 function matchesOwner(owner: string, agentIdentity: string): boolean {

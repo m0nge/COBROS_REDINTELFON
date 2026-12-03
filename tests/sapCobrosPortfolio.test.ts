@@ -43,6 +43,33 @@ test('maps GT names and a shared owner while leaving blank owners unassigned', (
   ]);
 });
 
+test('maps full SAP owner names to short GT agent aliases across 131 and 133 clients', () => {
+  const shortNameAgents: SapPortfolioAgent[] = [
+    { id: 'gt-karla', name: 'KREYNA', email: 'kreyna@red.com.gt', country: 'GT', role: 'agente', status: 'activo' },
+    { id: 'gt-miriam', name: 'MSANDOVAL', email: 'mfsandoval@red.com.gt', country: 'GT', role: 'agente', status: 'activo' },
+  ];
+  const clients: SapCobrosClient[] = [
+    ...Array.from({ length: 131 }, (_, index) => ({
+      Codigo: `GT-KARLA-${index + 1}`,
+      gestor: 'KARLA REYNA DE LEON',
+    })),
+    ...Array.from({ length: 133 }, (_, index) => ({
+      Codigo: `GT-MIRIAM-${index + 1}`,
+      gestor: 'MIRIAM SANDOVAL WONG',
+    })),
+    ...Array.from({ length: 37 }, (_, index) => ({
+      Codigo: `GT-UNASSIGNED-${index + 1}`,
+      gestor: '',
+      codigocobros: '',
+    })),
+  ];
+
+  const assignments = mapSapPortfolioAssignments(clients, shortNameAgents, 'GT');
+  assert.equal(assignments.filter((assignment) => assignment.agente_id === 'gt-karla').length, 131);
+  assert.equal(assignments.filter((assignment) => assignment.agente_id === 'gt-miriam').length, 133);
+  assert.equal(assignments.length, 264);
+});
+
 test('keeps all 37 clients without a SAP owner unassigned', () => {
   const clients: SapCobrosClient[] = Array.from({ length: 37 }, (_, index) => ({
     Codigo: `UNASSIGNED-${index + 1}`,
