@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import { Agent, AuthUser, Client, Country, DynamicField, MessageScript, MoraRange, GestionAuditRecord, isClientAssignedToAgent } from './types';
 import { INITIAL_DYNAMIC_FIELDS, INITIAL_MESSAGE_SCRIPTS } from './data/mockData';
 import { calculateMoraRange, isBusinessDayOfMonth } from './utils/moraLogic';
@@ -6,19 +6,8 @@ import { fetchCarteraClients } from './services/sapService';
 import { Navbar } from './components/Navbar';
 import { LoginScreen } from './components/LoginScreen';
 import { MoraMotorHeader } from './components/MoraMotorHeader';
-import { AgentDashboard } from './components/AgentDashboard';
-import { AgentManagementHistoryView } from './components/AgentManagementHistoryView';
-import { AdminDashboard } from './components/AdminDashboard';
-import { GestionModal } from './components/GestionModal';
 import { SyncStatusModal } from './components/SyncStatusModal';
 import { AgentManagementModal } from './components/AgentManagementModal';
-import { AcuerdosView } from './components/AcuerdosView';
-import { NoContactadosView } from './components/NoContactadosView';
-import { ReportesView } from './components/ReportesView';
-import { EscaladosView } from './components/EscaladosView';
-import { MotorMoraView } from './components/MotorMoraView';
-import { ConfiguracionView } from './components/ConfiguracionView';
-import { ScriptsLibraryPanel } from './components/ScriptsLibraryPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HardRefreshButton } from './components/HardRefreshButton';
 import { Loader2 } from 'lucide-react';
@@ -30,6 +19,40 @@ import {
 import { cleanHardRefreshUrl } from './utils/hardRefresh';
 import { authenticatedApiFetch, loginWithPassword, restoreAppUser, signOutAppUser } from './services/authService';
 import { supabase } from './supabaseClient';
+
+const AgentDashboard = lazy(() => import('./components/AgentDashboard').then((module) => ({
+  default: module.AgentDashboard,
+})));
+const AgentManagementHistoryView = lazy(() => import('./components/AgentManagementHistoryView').then((module) => ({
+  default: module.AgentManagementHistoryView,
+})));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard').then((module) => ({
+  default: module.AdminDashboard,
+})));
+const GestionModal = lazy(() => import('./components/GestionModal').then((module) => ({
+  default: module.GestionModal,
+})));
+const AcuerdosView = lazy(() => import('./components/AcuerdosView').then((module) => ({
+  default: module.AcuerdosView,
+})));
+const NoContactadosView = lazy(() => import('./components/NoContactadosView').then((module) => ({
+  default: module.NoContactadosView,
+})));
+const ReportesView = lazy(() => import('./components/ReportesView').then((module) => ({
+  default: module.ReportesView,
+})));
+const EscaladosView = lazy(() => import('./components/EscaladosView').then((module) => ({
+  default: module.EscaladosView,
+})));
+const MotorMoraView = lazy(() => import('./components/MotorMoraView').then((module) => ({
+  default: module.MotorMoraView,
+})));
+const ConfiguracionView = lazy(() => import('./components/ConfiguracionView').then((module) => ({
+  default: module.ConfiguracionView,
+})));
+const ScriptsLibraryPanel = lazy(() => import('./components/ScriptsLibraryPanel').then((module) => ({
+  default: module.ScriptsLibraryPanel,
+})));
 
 export default function App() {
   // Authentication state
@@ -146,6 +169,10 @@ export default function App() {
     }
     if (!preserveExisting) setIsLoadingClients(true);
     try {
+      const carteraPromise = fetchCarteraClients(country).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
       let rosterAgents: Agent[] = [];
       const fixedAssignmentByClient = new Map<string, string[]>();
       let assignmentsLoaded = false;
@@ -226,7 +253,9 @@ export default function App() {
 
       if (!assignmentsLoaded) return false;
 
-      const result = await fetchCarteraClients(country);
+      const carteraResult = await carteraPromise;
+      if (!carteraResult.ok) throw carteraResult.error;
+      const result = carteraResult.value;
       if (requestId !== portfolioRequestId.current) return false;
       if (result.timestamp) setLastSyncTimestamp(result.timestamp);
 
@@ -777,10 +806,13 @@ export default function App() {
   const handleSaveGestionSuccess = (
     clientCode: string,
     updatedRecord?: Partial<Client>,
-    _auditRecord?: GestionAuditRecord,
+    auditRecord?: GestionAuditRecord,
     makeSyncStatus?: 'saved' | 'failed' | 'skipped',
   ) => {
     const wasEditing = Boolean(selectedGestionForEdit);
+    const evaluatorNote = auditRecord?.dynamicValues?.aiEvaluationStatus === 'unavailable_local_validation_used'
+      ? ' Se guardó con las validaciones obligatorias; el evaluador automático no respondió.'
+      : '';
     // GestionModal calls this only after the database API confirms the write.
     // The agent view reloads the persisted summary instead of mutating a local
     // workflow/audit cache.
@@ -789,13 +821,13 @@ export default function App() {
     setIsEscalatedAdminManagement(false);
     window.dispatchEvent(new Event('red-cobranza:audit-sync-complete'));
     if (makeSyncStatus === 'saved') {
-      showToast(`✓ Gestión guardada para ${clientCode}. Make aceptó el envío; eso no confirma que SAN ya la registró.`);
+      showToast(`✓ Gestión guardada para ${clientCode}. Make aceptó el envío; eso no confirma que SAN ya la registró.${evaluatorNote}`);
     } else if (makeSyncStatus === 'failed') {
-      showToast(`✓ Gestión guardada para ${clientCode}. El envío a Make falló o quedó pendiente; la gestión no se perdió.`);
+      showToast(`✓ Gestión guardada para ${clientCode}. El envío a Make falló o quedó pendiente; la gestión no se perdió.${evaluatorNote}`);
     } else if (makeSyncStatus === 'skipped' && updatedRecord?.state === 'Reprogramado') {
-      showToast(`✓ Reprogramación guardada en Tus Gestiones para el cliente ${clientCode}.`);
+      showToast(`✓ Reprogramación guardada en Tus Gestiones para el cliente ${clientCode}.${evaluatorNote}`);
     } else {
-      showToast(`✓ Gestión ${wasEditing ? 'actualizada' : 'guardada'} en Tus Gestiones para el cliente ${clientCode}.`);
+      showToast(`✓ Gestión ${wasEditing ? 'actualizada' : 'guardada'} en Tus Gestiones para el cliente ${clientCode}.${evaluatorNote}`);
     }
   };
 
@@ -1024,6 +1056,12 @@ export default function App() {
           )}
 
           {/* Loading state indicator */}
+          <Suspense fallback={
+            <div className="py-24 flex flex-col items-center justify-center gap-3 text-slate-400">
+              <Loader2 className="w-8 h-8 text-blue-500 animate-spin" />
+              <span className="text-sm font-medium">Cargando vista…</span>
+            </div>
+          }>
           {isLoadingClients ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-slate-400">
               <Loader2 className="w-8 h-8 text-blue-500 animate-spin" />
@@ -1198,6 +1236,7 @@ export default function App() {
               )}
             </>
           )}
+          </Suspense>
         </main>
 
         <footer className="border-t border-slate-900 bg-slate-950 py-5 text-center text-xs text-slate-500">
@@ -1209,35 +1248,42 @@ export default function App() {
 
       {/* Slide 5 & Slide 6: Cierre de Acuerdos Modal */}
       {selectedClientForGestion && (
-        <ErrorBoundary
-          fallbackTitle="Error al abrir la gestión del cliente"
-          isModal
-          onClose={() => {
-            setSelectedClientForGestion(null);
-            setSelectedGestionForEdit(null);
-            setIsEscalatedAdminManagement(false);
-          }}
-        >
-          <GestionModal
-            key={`${selectedClientForGestion.country}:${selectedClientForGestion.code}:${selectedGestionForEdit?.id || 'new'}`}
-            client={selectedClientForGestion}
-            currentUser={currentUser}
-            activeAgent={currentUser.role === 'agente' ? matchedAgentForUser : undefined}
-            existingRecord={selectedGestionForEdit || undefined}
+        <Suspense fallback={
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/80 text-sm text-slate-300">
+            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+            Abriendo gestión…
+          </div>
+        }>
+          <ErrorBoundary
+            fallbackTitle="Error al abrir la gestión del cliente"
+            isModal
             onClose={() => {
               setSelectedClientForGestion(null);
               setSelectedGestionForEdit(null);
               setIsEscalatedAdminManagement(false);
             }}
-            onSaveGestionSuccess={handleSaveGestionSuccess}
-            onSaveEscalatedManagement={isEscalatedAdminManagement ? handleSaveEscalatedManagement : undefined}
-            hidePaymentOptions={isEscalatedAdminManagement}
-            onUpdateClientData={handleUpdateClientData}
-            dynamicFields={dynamicFields}
-            scripts={messageScripts}
-            onRescheduleClient={handleRescheduleClient}
-          />
-        </ErrorBoundary>
+          >
+            <GestionModal
+              key={`${selectedClientForGestion.country}:${selectedClientForGestion.code}:${selectedGestionForEdit?.id || 'new'}`}
+              client={selectedClientForGestion}
+              currentUser={currentUser}
+              activeAgent={currentUser.role === 'agente' ? matchedAgentForUser : undefined}
+              existingRecord={selectedGestionForEdit || undefined}
+              onClose={() => {
+                setSelectedClientForGestion(null);
+                setSelectedGestionForEdit(null);
+                setIsEscalatedAdminManagement(false);
+              }}
+              onSaveGestionSuccess={handleSaveGestionSuccess}
+              onSaveEscalatedManagement={isEscalatedAdminManagement ? handleSaveEscalatedManagement : undefined}
+              hidePaymentOptions={isEscalatedAdminManagement}
+              onUpdateClientData={handleUpdateClientData}
+              dynamicFields={dynamicFields}
+              scripts={messageScripts}
+              onRescheduleClient={handleRescheduleClient}
+            />
+          </ErrorBoundary>
+        </Suspense>
       )}
 
       {/* Sincronización en Vivo Modal */}

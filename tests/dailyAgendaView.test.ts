@@ -8,7 +8,10 @@ import {
   getDailyAgendaManagementBreakdown,
   getManagementCompliancePercent,
 } from '../src/utils/dailyAgendaView.ts';
-import { preserveCompletedDailySlots } from '../src/utils/dailyAgenda.ts';
+import {
+  buildLatestExplicitRescheduleDates,
+  preserveCompletedDailySlots,
+} from '../src/utils/dailyAgenda.ts';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../src/utils/dailyAgendaReport.ts';
 
 function makeClient(code: string): Client {
@@ -93,6 +96,42 @@ test('keeps managed rows in their assigned order within the 40-call day', () => 
   assert.equal(displayed[0].turnNumber, 1);
   assert.equal(displayed[1].turnNumber, 2);
   assert.equal(displayed[0].client.scheduledDay, 4);
+});
+
+test('keeps a PBX management on its saved day and schedules its reschedule separately', () => {
+  const client = makeClient('CL1');
+  const record = makeRecord('CL1', '2026-11-04T16:00:00.000Z', {
+    scheduledForDate: '2026-11-04',
+    status: 'Reprogramado',
+    dynamicValues: {
+      estado: 'Reprogramado',
+      rescheduleDate: '2026-11-05',
+      pbxCall: { date: '2026-11-03' },
+    },
+  });
+
+  const today = buildDailyAgendaDisplaySlots(
+    [makeSlot(client, 1)],
+    [record],
+    [client],
+    4,
+  );
+  assert.equal(today[0].management?.scheduledForDate, '2026-11-04');
+  assert.deepEqual(getDailyAgendaDisplayCounts(today), {
+    managedCount: 1,
+    pendingCount: 0,
+  });
+
+  const followUp = buildLatestExplicitRescheduleDates([{
+    clientCode: record.clientCode,
+    agreement: record.agreement,
+    assignedDate: record.scheduledForDate,
+    rescheduleDate: String(record.dynamicValues?.rescheduleDate),
+    status: record.status,
+    timestamp: record.timestamp,
+    countable: true,
+  }], '2026-11');
+  assert.equal(followUp.get('CL1'), '2026-11-05');
 });
 
 test('shows 22 completed records plus 18 pending clients as one 40-client day', () => {

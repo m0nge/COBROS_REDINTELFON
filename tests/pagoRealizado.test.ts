@@ -58,6 +58,7 @@ test('keeps the payment in the database when Make telegestion fails', async () =
   const receiptPath = 'SV/CL001/admin-1/proof.pdf';
   let rpcPayload: Record<string, any> | undefined;
   let makePayload: Record<string, any> | undefined;
+  let closedEscalation: Record<string, any> | undefined;
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
     status,
     headers: { 'Content-Type': 'application/json' },
@@ -77,6 +78,13 @@ test('keeps the payment in the database when Make telegestion fails', async () =
     }
     if (url.pathname.endsWith('/rest/v1/clientes')) {
       return json([{ id: 'client-1', codigo: 'CL001', nombre: 'Cliente', correo: '', phone1: '', phone2: '', celular: '' }]);
+    }
+    if (url.pathname.endsWith('/rest/v1/escalaciones_criticas')) {
+      if (init?.method === 'PATCH') {
+        closedEscalation = JSON.parse(String(init.body || '{}'));
+        return new Response(null, { status: 204 });
+      }
+      return json([{ id: 'escalation-1' }]);
     }
     if (url.pathname.endsWith('/rest/v1/rpc/register_payment_management')) {
       rpcPayload = JSON.parse(String(init?.body || '{}'));
@@ -103,6 +111,7 @@ test('keeps the payment in the database when Make telegestion fails', async () =
         persona_pago: 'Cliente',
         tipo_gestion: 'Email',
         fecha_agenda: today,
+        escalado: true,
         valores_dinamicos: {
           scheduledForDate: today,
           paymentDate: today,
@@ -129,6 +138,7 @@ test('keeps the payment in the database when Make telegestion fails', async () =
     assert.equal(rpcPayload?.p_valores_dinamicos.paymentAmount, 125.5);
     assert.equal(rpcPayload?.p_valores_dinamicos.paymentSanMonthAmount, 125.5);
     assert.equal(rpcPayload?.p_valores_dinamicos.paymentSanVerifiedAt, undefined);
+    assert.equal(closedEscalation?.estado, 'Cerrado');
     assert.equal(makePayload?.monto_recuperado, '125.5');
     assert.equal(makePayload?.tipo_gestion, '202');
     assert.equal(makePayload?.monto_promesa, '0');

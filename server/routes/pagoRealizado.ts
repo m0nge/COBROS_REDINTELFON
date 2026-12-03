@@ -16,6 +16,7 @@ import {
   pbxCallMatchesSelection,
   verifyPbxCall,
 } from '../pbx.js';
+import { closeOpenEscalationsForClient } from '../escalationResolution.js';
 
 const MAX_RECEIPT_BYTES = 50 * 1024 * 1024;
 const RECEIPT_TYPES = new Set([
@@ -368,6 +369,12 @@ export default async function handler(req: any, res: any) {
         error: 'PAYMENT_SETUP_REQUIRED',
         message: 'No se completó el registro. Ejecuta primero el SQL de pago realizado y vuelve a intentarlo.',
       });
+    }
+
+    try {
+      await closeOpenEscalationsForClient(String(clientRows[0].id), context);
+    } catch (error) {
+      console.error('Failed to close escalation after a registered payment:', error);
     }
 
     const makeSync = await sendMakeTelegestion({
