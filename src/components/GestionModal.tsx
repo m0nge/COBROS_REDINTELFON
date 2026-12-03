@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
 import { Agent, AuthUser, Client, DynamicField, RealClient360Data, SanInvoice } from '../types';
 import { supabase } from '../supabaseClient';
 import { authenticatedApiFetch } from '../services/authService';
@@ -6,7 +6,6 @@ import { DateInput } from './DateInput';
 import { fetchContactosCobros } from '../services/contactosCobrosService';
 import type { ContactoCobros, InformacionCobrosCliente } from '../services/contactosCobrosService';
 import confetti from 'canvas-confetti';
-import { FacturasModal } from './FacturasModal';
 import PbxCallAudioPlayer from './PbxCallAudioPlayer';
 import { PbxTranscriptReviewCard } from './PbxTranscriptReviewCard';
 import {
@@ -52,6 +51,7 @@ import {
   getElSalvadorDateKey,
   getElSalvadorDateParts,
   isValidFutureRescheduleDate,
+  shiftDateKey,
 } from '../utils/gestionDates';
 import { resolveContactAutofill } from '../utils/contactAutofill';
 import { sanitizeTelephoneNumber } from '../utils/phone';
@@ -64,6 +64,10 @@ import {
   telegestionOutcome,
 } from '../../shared/telegestion';
 import { TipificationCombobox } from './TipificationCombobox';
+
+const FacturasModal = lazy(() => import('./FacturasModal').then((module) => ({
+  default: module.FacturasModal,
+})));
 
 interface GestionModalProps {
   client: Client;
@@ -438,8 +442,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       (deadlineDate >= todayKey && deadlineDate <= currentMonthEnd)
       || deadlineDate === String(existingRecord?.deadlineDate || '').slice(0, 10)
     );
-  const pbxCallDate = String(existingPbxCall?.date || existingRecord?.scheduledForDate
-    || client.portfolioDateForGestion || client.scheduledDate || todayKey);
+  const pbxRangeStart = shiftDateKey(todayKey, -6);
+  const pbxRangeEnd = todayKey;
   const pbxDestinationDefault = [
     existingPbxCall?.searchedPhone,
     client.phone1,
@@ -457,11 +461,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [pbxDestinationPhone, setPbxDestinationPhone] = useState(String(pbxDestinationDefault));
   const [appliedPbxDestinationPhone, setAppliedPbxDestinationPhone] = useState(String(pbxDestinationDefault));
   const clickToCallNumber = sanitizeTelephoneNumber(pbxDestinationPhone);
-  const [pbxRangeFrom, setPbxRangeFrom] = useState(`${pbxCallDate}T00:00`);
-  const [pbxRangeTo, setPbxRangeTo] = useState(`${pbxCallDate}T23:59`);
-  const [appliedPbxRangeFrom, setAppliedPbxRangeFrom] = useState(`${pbxCallDate}T00:00`);
-  const [appliedPbxRangeTo, setAppliedPbxRangeTo] = useState(`${pbxCallDate}T23:59`);
-  const [pbxRangeValidationError, setPbxRangeValidationError] = useState('');
+  const [pbxRangeFrom, setPbxRangeFrom] = useState(`${pbxRangeStart}T00:00`);
+  const [pbxRangeTo, setPbxRangeTo] = useState(`${pbxRangeEnd}T23:59`);
+  const [appliedPbxRangeFrom, setAppliedPbxRangeFrom] = useState(`${pbxRangeStart}T00:00`);
+  const [appliedPbxRangeTo, setAppliedPbxRangeTo] = useState(`${pbxRangeEnd}T23:59`);
   const [pbxRefreshKey, setPbxRefreshKey] = useState(0);
   const [pbxCalls, setPbxCalls] = useState<PbxCallOption[]>([]);
   const [pbxCallsLoading, setPbxCallsLoading] = useState(false);
@@ -504,19 +507,18 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const { name: autoContactName, phone: autoContactPhone, email: autoContactEmail } = autoContact;
 
   useEffect(() => {
-    const from = `${pbxCallDate}T00:00`;
-    const to = `${pbxCallDate}T23:59`;
+    const from = `${pbxRangeStart}T00:00`;
+    const to = `${pbxRangeEnd}T23:59`;
     setPbxRangeFrom(from);
     setPbxRangeTo(to);
     setAppliedPbxRangeFrom(from);
     setAppliedPbxRangeTo(to);
-    setPbxRangeValidationError('');
     setPbxDestinationPhone(String(pbxDestinationDefault));
     setAppliedPbxDestinationPhone(String(pbxDestinationDefault));
     setSelectedPbxCallId('');
     setPbxTranscriptReview(null);
     setPbxTranscriptCallId('');
-  }, [client.code, client.country, pbxCallDate, pbxDestinationDefault]);
+  }, [client.code, client.country, pbxRangeEnd, pbxRangeStart, pbxDestinationDefault]);
 
   useEffect(() => {
     if (managementType !== 'Llamada') return;
@@ -683,37 +685,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   }, [selectedPbxCallId, pbxRefreshKey]);
 
   const searchPbxCalls = () => {
-    const fromDate = pbxRangeFrom.slice(0, 10);
-    const toDate = pbxRangeTo.slice(0, 10);
-    if (!fromDate || !toDate || !pbxRangeFrom || !pbxRangeTo) {
-      setPbxRangeValidationError('Completa la fecha y hora inicial y final.');
-      return;
-    }
-    if (pbxRangeFrom > pbxRangeTo) {
-      setPbxRangeValidationError('La fecha y hora inicial debe ser anterior a la final.');
-      return;
-    }
-    const fromDay = Date.parse(`${fromDate}T00:00:00Z`);
-    const toDay = Date.parse(`${toDate}T00:00:00Z`);
-    const today = Date.parse(`${todayKey}T00:00:00Z`);
-    const oldestAllowed = today - 6 * 24 * 60 * 60 * 1000;
-    if (
-      !Number.isFinite(fromDay)
-      || !Number.isFinite(toDay)
-      || fromDay < oldestAllowed
-      || toDay > today
-      || toDay < fromDay
-      || toDay - fromDay > 6 * 24 * 60 * 60 * 1000
-    ) {
-      setPbxRangeValidationError('La PBX permite consultar hasta 7 días, entre hoy y los 6 días anteriores.');
-      return;
-    }
     setSelectedPbxCallId('');
     setPbxCalls([]);
     setPbxTranscriptReview(null);
     setPbxTranscriptCallId('');
     setPbxTranscriptError('');
-    setPbxRangeValidationError('');
     setAppliedPbxRangeFrom(pbxRangeFrom);
     setAppliedPbxRangeTo(pbxRangeTo);
     setAppliedPbxDestinationPhone(pbxDestinationPhone);
@@ -1165,7 +1141,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       const errorMessage = pbxCallsLoading
         ? 'Espera a que termine la búsqueda de llamadas PBX y selecciona la llamada que corresponde.'
         : pbxSearchIsStale
-          ? 'Cambiaste el teléfono o el rango de búsqueda. Pulsa “Buscar llamadas” y selecciona una llamada antes de guardar como llamada.'
+          ? 'Cambiaste el teléfono de destino. Pulsa “Actualizar” y selecciona una llamada antes de guardar como llamada.'
           : 'Selecciona una llamada PBX verificada para guardar esta gestión como llamada. Si el contacto fue por otro canal, cambia a Correo o WhatsApp; las notas se conservan.';
       setValidationReport({
         show: true,
@@ -1313,15 +1289,18 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       return;
     }
 
-    // Promise classifications still receive the existing semantic review.
-    setIsEvaluatingAI(true);
+    // Semantic review is advisory; local mandatory validation remains authoritative.
     let aiVerdictResult: AIEvaluationResult | null = null;
-
-    try {
+    let aiEvaluatorUnavailable = false;
     if (!existingRecord && isPromiseTipification && successfulContact === 'Sí' && !isPaymentOutcome) {
+      setIsEvaluatingAI(true);
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 10_000);
+      try {
         const res = await fetch('/api/evaluar-gestion', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             clientCode: client.code,
             clientName: client.name,
@@ -1356,27 +1335,20 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           throw new Error('El evaluador no devolvió un resultado verificable.');
         }
         aiVerdictResult = data.evaluation;
+      } catch (error) {
+        aiEvaluatorUnavailable = true;
+        console.warn('El evaluador no respondió; se continuará con las validaciones obligatorias del formulario:', error);
+      } finally {
+        window.clearTimeout(timeout);
+        setIsEvaluatingAI(false);
       }
-    } catch (e) {
-      console.warn('No fue posible validar la gestión con el evaluador:', e);
-      setValidationReport({
-        show: true,
-        contactRecorded: true,
-        mandatoryValid: true,
-        agreementValid: true,
-        isSuccess: false,
-        errorMessage: 'No se pudo verificar la gestión. No se guardó; intenta de nuevo cuando el evaluador esté disponible.',
-      });
-      return;
-    } finally {
-      setIsEvaluatingAI(false);
-      setIsSubmitting(false);
     }
 
     setAiEvaluation(aiVerdictResult);
 
     // If AI deems the gestión invalid, ask the agent to fix it or reschedule
     if (aiVerdictResult && !aiVerdictResult.isValid) {
+      setIsSubmitting(false);
       setShowAIReviewDialog(true);
       return;
     }
@@ -1470,8 +1442,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     const finalAgreement = isPaymentOutcome ? 'Pago realizado' : successfulContact === 'Sí' ? agreement : 'Sin Acuerdo';
     const finalAgreementDetails = agreementDetails;
     const finalObservations = observations.trim();
-    const scheduledForDate = pbxCallForRecord?.callDate
-      || existingRecord?.scheduledForDate
+    const scheduledForDate = existingRecord?.scheduledForDate
       || String(existingValues.scheduledForDate || '')
       || client.portfolioDateForGestion
       || client.scheduledDate
@@ -1495,6 +1466,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       tipo_gestion: savedManagementChannel,
       contactChannel: successfulContact === 'Sí' ? savedManagementChannel : undefined,
       scheduledForDate,
+      aiEvaluationStatus: aiEvaluatorUnavailable
+        ? 'unavailable_local_validation_used'
+        : aiVerdictResult ? 'passed' : 'not_required',
       periodMonth: isPaymentOutcome
         ? existingRecord?.agreement === 'Pago realizado'
           ? String(existingValues.periodMonth || currentMonthKey)
@@ -3218,47 +3192,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
-                  <label className="block space-y-1">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      Desde (fecha y hora)
-                    </span>
-                    <input
-                      type="datetime-local"
-                      aria-label="Desde fecha y hora de llamadas"
-                      value={pbxRangeFrom}
-                      onChange={(event) => setPbxRangeFrom(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      Hasta (fecha y hora)
-                    </span>
-                    <input
-                      type="datetime-local"
-                      aria-label="Hasta fecha y hora de llamadas"
-                      value={pbxRangeTo}
-                      onChange={(event) => setPbxRangeTo(event.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-white"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={searchPbxCalls}
-                    disabled={pbxCallsLoading}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-blue-500 disabled:opacity-50"
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                    Buscar llamadas
-                  </button>
-                </div>
-
-                {pbxRangeValidationError && (
-                  <p role="alert" className="rounded-lg border border-amber-800/70 bg-amber-950/40 px-3 py-2 text-[11px] text-amber-200">
-                    {pbxRangeValidationError}
-                  </p>
-                )}
+                <p className="text-[10px] text-slate-500">
+                  Rango automático: hoy y los seis días anteriores. No hace falta ingresar fechas.
+                </p>
 
                 {pbxCallsLoading && (
                   <div className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-300">
@@ -4185,13 +4121,15 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
       {/* Invoice Detail Popup (Opened when clicking the cajitas or 'ver todas') */}
       {invoiceModalFilter && (
-        <FacturasModal
-          isOpen={Boolean(invoiceModalFilter)}
-          onClose={() => setInvoiceModalFilter(null)}
-          filter={invoiceModalFilter}
-          invoices={rawInvoices}
-          country={client.country}
-        />
+        <Suspense fallback={null}>
+          <FacturasModal
+            isOpen={Boolean(invoiceModalFilter)}
+            onClose={() => setInvoiceModalFilter(null)}
+            filter={invoiceModalFilter}
+            invoices={rawInvoices}
+            country={client.country}
+          />
+        </Suspense>
       )}
 
       {/* ========================================================================= */}

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { getSapPortfolioAssignmentRows, supabaseRestRequest } from './supabaseAuth.js';
 import { reconcilePbxTranscriptions } from './routes/pbxTranscriptionsCron.js';
+import { closeOpenEscalationsForClient } from './escalationResolution.js';
 
 type Country = 'SV' | 'GT';
 type PromiseRecord = {
@@ -598,6 +599,7 @@ async function persistPromiseVerification(
       }),
     },
   );
+  if (status === 'paid') await closeOpenEscalationsForClient(promise.cliente_id);
 }
 
 function getCurrentElSalvadorMonth(): string {

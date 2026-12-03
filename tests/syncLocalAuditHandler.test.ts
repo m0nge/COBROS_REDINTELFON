@@ -6,6 +6,7 @@ async function runSync(
   source: 'live' | 'general-portfolio',
   existingRows: Array<Record<string, unknown>> = [],
   webhookStatus = 200,
+  actorRole: 'agente' | 'admin' = 'agente',
 ) {
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
@@ -21,6 +22,9 @@ async function runSync(
   const nextDay = new Date(`${today}T12:00:00Z`);
   nextDay.setUTCDate(nextDay.getUTCDate() + 1);
   const nextDayKey = nextDay.toISOString().slice(0, 10);
+  const actorId = actorRole === 'admin' ? 'admin-1' : 'agent-1';
+  const actorName = actorRole === 'admin' ? 'Admin Example' : 'Agent Example';
+  const actorEmail = actorRole === 'admin' ? 'admin@example.invalid' : 'agent@example.invalid';
   const promiseDate = nextDayKey.slice(0, 7) === today.slice(0, 7) ? nextDayKey : today;
   const requests: Array<{ method: string; url: string }> = [];
   let insertedRows: Array<Record<string, any>> = [];
@@ -42,9 +46,24 @@ async function runSync(
       return new Response('OK', { status: webhookStatus });
     }
     if (url.pathname.endsWith('/auth/v1/user')) {
-      return Response.json({ id: 'auth-user-1', email: 'agent@example.invalid' });
+      return Response.json({ id: 'auth-user-1', email: actorEmail });
     }
     if (url.pathname.endsWith('/rest/v1/agentes')) {
+      if (url.searchParams.has('auth_id')) {
+        return Response.json([{
+          id: actorId,
+          auth_id: 'auth-user-1',
+          nombre: actorName,
+          email: actorEmail,
+          telefono: null,
+          pais: 'SV',
+          rol: actorRole,
+          estado: 'activo',
+          avatar_url: null,
+          extension_pbx: null,
+          tasa_efectividad: null,
+        }]);
+      }
       return Response.json([{
         id: 'agent-1',
         auth_id: 'auth-user-1',
@@ -106,8 +125,8 @@ async function runSync(
           date: today,
           scheduledForDate: today,
           time: '10:00',
-          agentId: 'agent-1',
-          agentName: 'Agent Example',
+          agentId: actorId,
+          agentName: actorName,
           clientCode: 'CL001',
           clientName: 'Client Example',
           country: 'SV',
@@ -210,6 +229,21 @@ test('keeps a live management in the database when Make rejects the webhook', as
   assert.equal(response.body?.makeSync?.httpStatus, 503);
   assert.equal(insertedRows.length, 1);
   assert.equal(makeBodies.length, 1);
+});
+
+test('allows an administrator to save a general-portfolio management', async () => {
+  const { response, insertedRows } = await runSync(
+    'general-portfolio',
+    [],
+    200,
+    'admin',
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.success, true);
+  assert.equal(response.body?.importedCount, 1, JSON.stringify(response.body));
+  assert.equal(insertedRows.length, 1);
+  assert.equal(insertedRows[0].agente_id, 'admin-1');
 });
 
 test('allows a general portfolio management after a same-day non-blocking management', async () => {

@@ -8,6 +8,7 @@ import {
   respondAuthError,
   supabaseRestRequest,
 } from '../supabaseAuth.js';
+import { closeOpenEscalationsForClient } from '../escalationResolution.js';
 import {
   verifySanClientMonthPaid,
   scanAssignedPortfolioBalances,
@@ -426,6 +427,7 @@ export default async function handler(req: any, res: any) {
           }),
         },
       );
+      await closeOpenEscalationsForClient(String(clientRows[0].id));
       return res.status(200).json({
         success: true,
         recovered: true,

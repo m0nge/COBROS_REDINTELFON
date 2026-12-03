@@ -411,8 +411,8 @@ export default async function handler(req: any, res: any) {
 
   try {
     const context = await authenticateAgentRequest(req);
-    if (context.agent.rol !== 'agente') {
-      return res.status(403).json({ success: false, error: 'AGENT_REQUIRED' });
+    if (context.agent.rol !== 'agente' && context.agent.rol !== 'admin') {
+      return res.status(403).json({ success: false, error: 'MANAGEMENT_ROLE_REQUIRED' });
     }
     const body = parseBody(req.body);
     if (!body) return res.status(400).json({ success: false, error: 'INVALID_JSON' });

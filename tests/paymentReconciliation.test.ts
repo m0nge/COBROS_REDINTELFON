@@ -438,6 +438,9 @@ test('scheduled reconciliation marks yesterday’s unpaid promise as overdue in 
       && body?.valores_dinamicos?.promiseVerificationStatus === 'unpaid'
       && body?.valores_dinamicos?.promiseVerifiedAt,
     ));
+    assert.equal(writes.some(({ url }) =>
+      url.pathname.endsWith('/rest/v1/escalaciones_criticas')
+    ), false);
     const monthlyWrite = writes.find(({ url }) =>
       url.pathname.endsWith('/rest/v1/estado_cartera_mensual'),
     );

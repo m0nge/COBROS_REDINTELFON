@@ -11,6 +11,7 @@ import {
   isPromiseVerificationDue,
   verifySanClientPromiseMonth,
 } from '../paymentReconciliation.js';
+import { closeOpenEscalationsForClient } from '../escalationResolution.js';
 
 type Country = 'SV' | 'GT';
 
@@ -160,6 +161,8 @@ export default async function handler(req: any, res: any) {
       },
       context,
     );
+
+    if (recovered) await closeOpenEscalationsForClient(clientId, context);
 
     return res.status(200).json({
       success: true,

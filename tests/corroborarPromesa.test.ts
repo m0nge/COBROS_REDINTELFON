@@ -94,6 +94,9 @@ function makeFetch(promiseDate: string, sanInvoices?: Record<string, unknown>[])
     if (url.pathname.endsWith('/rest/v1/estado_cartera_mensual')) {
       return new Response(null, { status: 204 });
     }
+    if (url.pathname.endsWith('/rest/v1/escalaciones_criticas')) {
+      return new Response(null, { status: 204 });
+    }
     throw new Error(`Unexpected test request: ${method} ${url.pathname}`);
   }) as typeof fetch;
   return {
@@ -136,6 +139,11 @@ test('corroborates a due promise and persists both promise status and monthly re
     assert.equal(monthlyWrite?.body?.monto_recuperado, 150);
     assert.equal(getSavedPromiseValues().promiseVerificationStatus, 'paid');
     assert.ok(getSavedPromiseValues().promiseVerifiedAt);
+    const escalationClose = requests.find((request) =>
+      request.path.endsWith('/rest/v1/escalaciones_criticas')
+    );
+    assert.equal(escalationClose?.method, 'PATCH');
+    assert.equal(escalationClose?.body?.estado, 'Cerrado');
   } finally {
     globalThis.fetch = originalFetch;
     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
@@ -283,6 +291,9 @@ test('marks a due promise overdue when SAN shows a different invoice already in 
     );
     assert.equal(monthlyWrite?.body?.estado, 'Pendiente');
     assert.equal(monthlyWrite?.body?.mes_periodo, month);
+    assert.equal(requests.some((request) =>
+      request.path.endsWith('/rest/v1/escalaciones_criticas') && request.method === 'PATCH'
+    ), false);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
