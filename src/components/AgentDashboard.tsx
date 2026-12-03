@@ -33,9 +33,11 @@ import {
   buildDailyAgendaDisplaySlots,
   getDailyAgendaManagementBreakdown,
   getManagementCompliancePercent,
+  isDailyManagementValid,
 } from '../utils/dailyAgendaView';
 import type { DailyAgendaDisplaySlot } from '../utils/dailyAgendaView';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../utils/dailyAgendaReport';
+import type { DailyReportRow } from '../../shared/dailyManagementReport';
 import { GestionReadOnlyModal } from './GestionReadOnlyModal';
 import { ClientManagementHistory } from './ClientManagementHistory';
 import {
@@ -2062,6 +2064,77 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     displayedDaySlots,
     currentCountry === 'SV' ? 'El Salvador' : 'Guatemala',
   );
+
+  const dailyReportSnapshotSignatureRef = useRef('');
+  const pendingDailyReportSnapshotRef = useRef('');
+  useEffect(() => {
+    if (readOnly || agent.role !== 'agente' || !monthlyStateLoaded) return;
+    const dateParts = getElSalvadorDateParts();
+    const todayIsBusinessDay = isBusinessDayOfMonth(dateParts.year, dateParts.month - 1, dateParts.day);
+    if (selectedDayKey !== todayKey && todayIsBusinessDay) return;
+
+    const rows: DailyReportRow[] = selectedDayKey === todayKey
+      ? displayedDaySlots.map((slot) => {
+        const record = slot.management;
+        const values = record?.dynamicValues || {};
+        const amountValue = record?.committedAmount
+          ?? values.promiseAmount
+          ?? values.paymentAmount
+          ?? values.paymentSanMonthAmount;
+        const amount = amountValue === undefined || amountValue === null || amountValue === ''
+          ? null
+          : Number(amountValue);
+        return {
+          turnNumber: slot.turnNumber,
+          clientCode: slot.client.code,
+          clientName: record?.clientName || slot.client.name,
+          classification: !record
+            ? 'unmanaged'
+            : isDailyManagementValid(record) ? 'valid' : 'invalid',
+          managementType: record?.agreement || record?.status || '',
+          channel: record?.channel || '',
+          promiseDate: record?.deadlineDate || String(values.promiseDate || values.deadlineDate || ''),
+          amount: amount !== null && Number.isFinite(amount) ? amount : null,
+          daysArrears: slot.client.debtVerified === false
+            ? null
+            : Number.isFinite(Number(slot.client.daysArrears)) ? Number(slot.client.daysArrears) : null,
+          comment: record?.observations || '',
+        };
+      })
+      : [];
+    const payload = { dateKey: todayKey, rows };
+    const signature = JSON.stringify(payload);
+    if (
+      signature === dailyReportSnapshotSignatureRef.current
+      || signature === pendingDailyReportSnapshotRef.current
+    ) return;
+
+    pendingDailyReportSnapshotRef.current = signature;
+    void (async () => {
+      try {
+        const response = await authenticatedApiFetch('/api/daily-report/snapshot', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) throw new Error(`HTTP_${response.status}`);
+        dailyReportSnapshotSignatureRef.current = signature;
+      } catch (error) {
+        console.warn('[daily report] Could not save today’s agenda snapshot.', error);
+      } finally {
+        if (pendingDailyReportSnapshotRef.current === signature) {
+          pendingDailyReportSnapshotRef.current = '';
+        }
+      }
+    })();
+  }, [
+    agent.role,
+    displayedDaySlots,
+    monthlyStateLoaded,
+    readOnly,
+    selectedDayKey,
+    todayKey,
+  ]);
 
   const handleExportDailyXLSX = () => {
     const reportRows = getDailyReportRows();
