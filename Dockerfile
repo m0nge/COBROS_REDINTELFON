@@ -32,6 +32,7 @@ COPY --from=builder /app/api ./api
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/shared ./shared
 COPY --from=builder /app/src/utils/managementEligibility.ts ./src/utils/managementEligibility.ts
+COPY --from=builder /app/src/utils/moraLogic.ts ./src/utils/moraLogic.ts
 
 RUN addgroup -S nodejs -g 1001 \
   && adduser -S nodeapp -u 1001 -G nodejs \
