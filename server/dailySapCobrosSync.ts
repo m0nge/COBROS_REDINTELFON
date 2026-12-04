@@ -25,12 +25,12 @@ const syncStatuses = new Map<SapCountry, SapCobrosSyncStatus>();
 const runningSyncs = new Map<SapCountry, ReturnType<typeof syncCountry>>();
 
 function getSyncErrorCode(error: unknown): string {
-  const code = error instanceof ApiAuthError
-    ? error.code
-    : error instanceof Error
-      ? error.message
-      : '';
-  return /^[A-Z0-9_:-]+$/.test(code) ? code : 'UNKNOWN_ERROR';
+  if (error instanceof ApiAuthError) {
+    const reference = error.message.match(/Referencia:\s*([A-Z0-9_:-]+)/)?.[1];
+    return reference ? `${error.code}:${reference}` : error.code;
+  }
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Z0-9_:-]+$/.test(message) ? message : 'UNKNOWN_ERROR';
 }
 
 function text(value: unknown): string | null {

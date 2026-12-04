@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import syncLocalAuditHandler from '../server/routes/syncLocalAudit.ts';
+import { clearSapCobrosPortfolioCache } from '../server/sapCobrosPortfolio.ts';
 
 async function runSync(
   source: 'live' | 'general-portfolio',
   existingRows: Array<Record<string, unknown>> = [],
   webhookStatus = 200,
   actorRole: 'agente' | 'admin' = 'agente',
+  clientAssigned = true,
 ) {
+  clearSapCobrosPortfolioCache();
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
   const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -39,7 +42,7 @@ async function runSync(
     requests.push({ method, url: url.toString() });
 
     if (url.hostname === 'sapapi.red.com.sv') {
-      return Response.json([{ Codigo: 'CL001', codigocobros: 'AGENT' }]);
+      return Response.json(clientAssigned ? [{ Codigo: 'CL001', codigocobros: 'AGENT' }] : []);
     }
     if (url.hostname === 'make.example.invalid') {
       makeBodies.push(JSON.parse(String(init?.body || '{}')));
@@ -244,6 +247,25 @@ test('allows an administrator to save a general-portfolio management', async () 
   assert.equal(response.body?.importedCount, 1, JSON.stringify(response.body));
   assert.equal(insertedRows.length, 1);
   assert.equal(insertedRows[0].agente_id, 'admin-1');
+});
+
+test('allows an agent to manage an unassigned client from the general portfolio', async () => {
+  const { response, insertedRows, makeBodies, requests } = await runSync(
+    'general-portfolio',
+    [],
+    200,
+    'agente',
+    false,
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(
+    requests.some((request) => new URL(request.url).hostname === 'sapapi.red.com.sv'),
+    false,
+  );
+  assert.equal(makeBodies.length, 1);
 });
 
 test('allows a general portfolio management after a same-day non-blocking management', async () => {

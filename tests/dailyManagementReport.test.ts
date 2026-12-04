@@ -6,7 +6,7 @@ import {
   mergeDailyReportRows,
   type DailyReportRow,
 } from '../shared/dailyManagementReport.ts';
-import { nextDailyManagementReportDelayMs } from '../server/dailyManagementReports.ts';
+import { mergeLedgerRows, nextDailyManagementReportDelayMs } from '../server/dailyManagementReports.ts';
 
 const rows: DailyReportRow[] = [
   {
@@ -66,7 +66,61 @@ test('daily report metrics count valid and invalid actions as compliance', () =>
     valid: 2,
     invalid: 1,
     unmanaged: 1,
+    outsideAgenda: 0,
     compliance: 75,
+  });
+});
+
+test('ledger managements replace assigned snapshots and preserve out-of-agenda details', () => {
+  const merged = mergeLedgerRows(
+    [snapshotRow('CL001', 1, 12), snapshotRow('CL002', 2, 20)],
+    [
+      {
+        ...rows[0],
+        clientCode: 'CL001',
+        managementType: 'Promesa anterior',
+      },
+      {
+        ...rows[0],
+        clientCode: 'CL001',
+        managementType: 'Promesa más reciente',
+        promiseDate: '2026-12-08',
+      },
+      {
+        ...rows[1],
+        clientCode: 'CL002',
+        managementType: 'Reprogramación anterior',
+        promiseDate: '2026-12-05',
+      },
+      {
+        ...rows[1],
+        clientCode: 'CL002',
+        managementType: 'Reprogramación más reciente',
+        promiseDate: '2026-12-10',
+      },
+      {
+        ...rows[1],
+        clientCode: 'CL003',
+        turnNumber: 0,
+      },
+    ],
+  );
+
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].managementType, 'Promesa más reciente');
+  assert.equal(merged[0].promiseDate, '2026-12-08');
+  assert.equal(merged[1].managementType, 'Reprogramación más reciente');
+  assert.equal(merged[1].promiseDate, '2026-12-10');
+  assert.equal(merged[2].outsideAgenda, true);
+  assert.equal(merged[2].turnNumber, 3);
+  assert.deepEqual(getDailyReportMetrics(merged), {
+    assigned: 2,
+    managed: 2,
+    valid: 1,
+    invalid: 1,
+    unmanaged: 0,
+    outsideAgenda: 1,
+    compliance: 100,
   });
 });
 
