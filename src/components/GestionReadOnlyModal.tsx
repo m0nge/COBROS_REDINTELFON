@@ -546,7 +546,7 @@ export const GestionReadOnlyModal: React.FC<GestionReadOnlyModalProps> = ({
                   ? `${values.sanTipificationCode} · ${getTelegestionTipificationLabel(String(values.sanTipificationCode))}`
                   : undefined}
               />
-              <ReadOnlyLine label="Gestionado" value={values.gestionado === 'S' ? 'Sí' : values.gestionado === 'N' ? 'No' : undefined} />
+              <ReadOnlyLine label="Gestión realizada" value={values.gestionado === 'S' ? 'Sí' : values.gestionado === 'N' ? 'No' : undefined} />
               <ReadOnlyLine label="¿Hubo contacto?" value={record.contactSuccess} />
               <ReadOnlyLine label="Resultado" value={record.status || values.estado} />
               <ReadOnlyLine label="Persona con quien habló" value={contactName} />
