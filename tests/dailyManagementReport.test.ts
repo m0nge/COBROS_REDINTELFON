@@ -82,6 +82,12 @@ test('email HTML includes the branded summary and requested detail columns safel
   assert.match(html, /Fecha de gestión/);
   assert.match(html, /Fecha de promesa/);
   assert.match(html, /Comentario/);
+  assert.ok(html.indexOf('Asignadas') < html.indexOf('No gestionadas'));
+  assert.ok(html.indexOf('No gestionadas') < html.indexOf('Gestionadas'));
+  assert.ok(html.indexOf('Gestionadas') < html.indexOf('Válidas'));
+  assert.ok(html.indexOf('Válidas') < html.indexOf('No válidas'));
+  assert.ok(html.indexOf('No válidas') < html.indexOf('Cumplimiento</td>'));
+  assert.equal((html.match(/height="142"/g) || []).length, 2);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
 });
