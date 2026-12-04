@@ -13,17 +13,16 @@ import {
 } from '../utils/authoritativeManagement';
 import {
   buildFutureAgendaUnavailableCodes,
+  buildDailyAgendaEligibleClients,
   buildDailyAgendaPriorityPlan,
   buildLatestExplicitRescheduleDates,
-  buildLateMonthFollowUpCodes,
   buildNoPromiseFollowUpCodes,
   buildOverdueUnpaidPromiseCodes,
   buildPromiseUnavailableCodes,
   composeDailyAgenda,
   filterAgendaClientsByInvoiceEligibility,
-  filterAgendaClientsByVerifiedOutstandingBalance,
   filterAgendaSlotsByEligibleCodes,
-  includeVerifiedOverduePromiseCandidates,
+  getExplicitRescheduledCodesForDate,
   keepEligibleAgendaFollowUps,
   keepResolvedCodesWithoutOutstandingBalance,
   preserveCompletedDailySlots,
@@ -34,6 +33,7 @@ import {
   getDailyAgendaManagementBreakdown,
   getManagementCompliancePercent,
   isDailyManagementValid,
+  restoreDailyAgendaSlotsFromSnapshot,
 } from '../utils/dailyAgendaView';
 import type { DailyAgendaDisplaySlot } from '../utils/dailyAgendaView';
 import { buildDailyAgendaReportRows, createDailyAgendaPrintHtml } from '../utils/dailyAgendaReport';
@@ -243,6 +243,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     moraUpdated: number;
   } | null>(null);
   const [monthlyManagedSummaries, setMonthlyManagedSummaries] = useState<MonthlyManagementSummary[]>([]);
+  const [dailyAgendaSnapshot, setDailyAgendaSnapshot] = useState<{
+    agentId: string;
+    dateKey: string;
+    rows: DailyReportRow[];
+  }>({ agentId: '', dateKey: '', rows: [] });
+  const [dailyAgendaSnapshotLoadedKey, setDailyAgendaSnapshotLoadedKey] = useState('');
   const [generalPortfolioManagementBlocks, setGeneralPortfolioManagementBlocks] = useState<Array<{
     clientCode: string;
     reason: Exclude<GeneralPortfolioManagementBlockReason, null>;
@@ -700,23 +706,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       block.reason,
     ]));
   }, [generalPortfolioManagementBlocks]);
-  const allMonthsPromiseRecords = agentAuditRecords.map((record) => ({
-    clientCode: record.clientCode,
-    agreement: record.agreement,
-    paymentOutcome: String(record.dynamicValues?.paymentOutcome || ''),
-    periodMonth: String(record.dynamicValues?.periodMonth || '').slice(0, 7),
-    assignedDate: String(record.dynamicValues?.scheduledForDate || record.scheduledForDate || '').slice(0, 10)
-      || getRecordDateKey(record)
-      || '',
-    deadlineDate: String(record.deadlineDate || record.dynamicValues?.deadlineDate || ''),
-    promiseVerificationStatus: String(record.dynamicValues?.promiseVerificationStatus || ''),
-    promiseVerifiedAt: String(record.dynamicValues?.promiseVerifiedAt || ''),
-    rescheduleDate: String(record.dynamicValues?.rescheduleDate || record.dynamicValues?.scheduledDate || ''),
-    callRoundLabel: record.callRoundLabel,
-    status: record.status,
-    timestamp: record.timestamp,
-    countable: isCountableManagement(record),
-  }));
   const agendaManagementRecords = agentAuditRecords.flatMap((record) => {
     const periodMonth = String(record.dynamicValues?.periodMonth || '').slice(0, 7);
     const dynamicScheduledDate = String(record.dynamicValues?.scheduledForDate || '').slice(0, 10);
@@ -868,11 +857,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
   const workloadSchedule = useMemo(() => {
     // Current/future dates require a fresh SAN-verified positive balance.
-    const scheduleClients = prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
     const isCurrentOrFutureMonth = selectedMonthKey >= currentMonthKey;
-    const outstandingBalanceClients = isCurrentOrFutureMonth
-      ? filterAgendaClientsByVerifiedOutstandingBalance(scheduleClients)
-      : scheduleClients;
+    const scheduleClients = isCurrentOrFutureMonth
+      ? buildDailyAgendaEligibleClients(prioritizedClients, monthlyAgendaMoraByCode)
+      : prioritizedClients.filter((client) => Number(client.daysArrears) > 0);
+    const outstandingBalanceClients = isCurrentOrFutureMonth ? scheduleClients : [];
     const outstandingBalanceCodes = new Set(
       outstandingBalanceClients.map((client) => client.code.trim().toUpperCase()),
     );
@@ -906,7 +895,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const protectedThroughDay = selectedMonthKey === currentMonthKey ? todayProtectedDay : 0;
     const legacyTodaySchedule = protectedThroughDay > 0
       ? buildWorkloadSchedule1To21(
-        prioritizedClients
+        scheduleClients
           .map((client) => ({
             ...client,
             totalDebt: 0,
@@ -1207,44 +1196,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       }
       const dateKey = toDateKey(selectedYear, selectedMonth, day);
       if (day >= PROMISE_FOLLOWUP_START_DAY) {
+        // From the 22nd onward, only explicit reschedules and same-day completed rows remain.
         const clientByCode = new Map(
           agentClients.map((client) => [client.code.trim().toUpperCase(), client]),
         );
         const completedCodes = completedCodesByDate.get(dateKey) || new Set<string>();
-        // A SAN-verified unpaid promise is sufficient to restore an assigned
-        // client to the late-month follow-up list.
-        const overdueUnpaidPromiseCodes = buildOverdueUnpaidPromiseCodes(allMonthsPromiseRecords, dateKey);
-        const promiseUnavailableCodes = buildPromiseUnavailableCodes(agendaManagementRecords, dateKey);
-        overdueUnpaidPromiseCodes.forEach((code) => promiseUnavailableCodes.delete(code));
-        const followUpCandidates = [
-          ...dailyEligibleClients,
-          ...includeVerifiedOverduePromiseCandidates(
-            prioritizedClients,
-            overdueUnpaidPromiseCodes,
-          ),
-          ...prioritizedClients.filter((client) => {
-            const date = explicitDateByCode.get(client.code.trim().toUpperCase());
-            return Boolean(date && date <= dateKey);
-          }),
-        ];
-        const followUpCodes = buildLateMonthFollowUpCodes(
-          followUpCandidates.map((client) => client.code),
-          agendaManagementRecords,
-          {
-            dateKey,
-            completedCodes,
-            resolvedCodes: resolvedClientCodesThisMonth,
-            unavailablePromiseCodes: promiseUnavailableCodes,
-            overdueUnpaidPromiseCodes,
-            uncontactedCodes: noSuccessfulContactCodes,
-            explicitDateByCode,
-          },
-        );
-        const dayCodes = [
-          ...followUpCodes.filter((code) => !completedCodes.has(code))
-            .slice(0, Math.max(0, dailyTarget - completedCodes.size)),
-          ...completedCodes,
-        ];
+        const reprogrammedCodes = getExplicitRescheduledCodesForDate(explicitDateByCode, dateKey);
+        const dayCodes = [...new Set([...reprogrammedCodes, ...completedCodes])];
         const daySlots: ScheduledCallSlot[] = [];
         dayCodes.forEach((code, index) => {
           const client = clientByCode.get(code);
@@ -1253,15 +1211,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           const priorManagementCount = (managementDatesByCode.get(code) || [])
             .filter((managementDate) => managementDate < dateKey)
             .length;
-          const isOverduePromise = overdueUnpaidPromiseCodes.has(code);
-          const isUncontacted = noSuccessfulContactCodes.has(code);
           const callRoundLabel = isCompleted
             ? 'Gestión registrada'
-            : isOverduePromise
-              ? 'Seguimiento de promesa vencida'
-              : isUncontacted
-                ? 'Seguimiento sin contacto'
-              : 'Seguimiento sin promesa';
+            : 'Reprogramación programada';
           const scheduledClient = {
             ...client,
             scheduledDay: day,
@@ -1278,54 +1230,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             timeSlot: BUSINESS_HOURS_SLOTS[index % BUSINESS_HOURS_SLOTS.length],
           });
         });
-        if (isCurrentOrFutureMonth && dateKey >= todayKey && daySlots.length < dailyTarget) {
-          const occupiedCodes = new Set(
-            daySlots.map((slot) => slot.client.code.trim().toUpperCase()),
-          );
-          completedCodes.forEach((code) => occupiedCodes.add(code));
-          const refillCandidates = selectDailyAgendaRefillCandidates(dailyEligibleClients, {
-            target: dailyTarget,
-            dateKey,
-            currentCodes: occupiedCodes,
-            unavailableCodes: new Set([
-              ...resolvedClientCodesThisMonth,
-              ...promiseUnavailableCodes,
-              ...completedCodes,
-            ]),
-            completedDailySlotKeys,
-            explicitDateByCode,
-            plannedCallCounts,
-            priorityIndex,
-          });
-          refillCandidates.forEach((candidate) => {
-            const callRound = (managementDatesByCode.get(candidate.code) || [])
-              .filter((managementDate) => managementDate < dateKey)
-              .length + 1;
-            const callRoundLabel = `${callRound}ª Llamada (Seguimiento por mora)`;
-            const turnNumber = daySlots.length + 1;
-            daySlots.push({
-              client: {
-                ...candidate,
-                scheduledDay: day,
-                scheduledDate: dateKey,
-                callRound,
-                callRoundLabel,
-              },
-              scheduledDay: day,
-              callRound,
-              callRoundLabel,
-              turnNumber,
-              timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
-            });
-            plannedCallCounts.set(candidate.code, (plannedCallCounts.get(candidate.code) || 0) + 1);
-          });
-        }
-        completedAwareSchedule[day] = topUpDay(
-          daySlots,
-          dateKey,
-          new Set([...resolvedClientCodesThisMonth, ...promiseUnavailableCodes]),
-          overdueUnpaidPromiseCodes,
-        );
+        completedAwareSchedule[day] = daySlots;
         continue;
       }
       const recordedCompletedCodes = completedCodesByDate.get(dateKey) || new Set<string>();
@@ -1702,16 +1607,82 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     currentCountryClients,
     clientsPerDay,
   ]);
+  const savedRowsForSelectedDay = dailyAgendaSnapshot.agentId === agent.id
+    && dailyAgendaSnapshot.dateKey === selectedDayKey
+    ? dailyAgendaSnapshot.rows
+    : [];
+  const frozenPlanSlots = useMemo(
+    () => savedRowsForSelectedDay.length > 0
+      ? restoreDailyAgendaSlotsFromSnapshot(
+        savedRowsForSelectedDay,
+        activeDayPlan?.slots || [],
+        currentCountryClients,
+        selectedDayOfMonth,
+        currentCountry,
+        {
+          target: dailyQuota,
+          repairCurrentDay: selectedDayKey === todayKey,
+          protectedCodes: selectedDayManagedRecords.map((record) => record.clientCode),
+        },
+      )
+      : activeDayPlan?.slots || [],
+    [
+      savedRowsForSelectedDay,
+      activeDayPlan?.slots,
+      currentCountryClients,
+      selectedDayOfMonth,
+      currentCountry,
+      dailyQuota,
+      selectedDayKey,
+      todayKey,
+      selectedDayManagedRecords,
+    ],
+  );
   const liveDisplayedDaySlots = useMemo(
     () => buildDailyAgendaDisplaySlots(
-      activeDayPlan?.slots || [],
+      frozenPlanSlots,
       selectedDayManagedRecords,
       currentCountryClients,
       selectedDayOfMonth,
     ),
-    [activeDayPlan?.slots, selectedDayManagedRecords, currentCountryClients, selectedDayOfMonth],
+    [frozenPlanSlots, selectedDayManagedRecords, currentCountryClients, selectedDayOfMonth],
   );
-  const displayedDaySlots: DailyAgendaDisplaySlot[] = monthlyStateLoaded ? liveDisplayedDaySlots : [];
+  const dailySnapshotReadyForDay = readOnly
+    || agent.role !== 'agente'
+    || dailyAgendaSnapshotLoadedKey === `${agent.id}:${selectedDayKey}`;
+  const displayedDaySlots: DailyAgendaDisplaySlot[] = monthlyStateLoaded && dailySnapshotReadyForDay
+    ? liveDisplayedDaySlots
+    : [];
+  useEffect(() => {
+    if (readOnly || agent.role !== 'agente' || !monthlyStateLoaded) return;
+    let active = true;
+    setDailyAgendaSnapshotLoadedKey('');
+    setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: [] });
+    void (async () => {
+      try {
+        const response = await authenticatedApiFetch(
+          `/api/daily-report/snapshot?dateKey=${encodeURIComponent(selectedDayKey)}`,
+          { cache: 'no-store' },
+        );
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.success || payload.dateKey !== selectedDayKey || !Array.isArray(payload.rows)) {
+          throw new Error(`HTTP_${response.status}`);
+        }
+        if (active) setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: payload.rows });
+      } catch (error) {
+        if (active) {
+          setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: [] });
+          console.warn('[daily agenda] Could not load the saved day list.', error);
+        }
+      } finally {
+        if (active) setDailyAgendaSnapshotLoadedKey(`${agent.id}:${selectedDayKey}`);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [agent.id, agent.role, currentCountry, monthlyStateLoaded, readOnly, selectedDayKey]);
+
   const todayBreakdown = monthlyStateLoaded
     ? getDailyAgendaManagementBreakdown(displayedDaySlots)
     : { assigned: 0, valid: 0, notValid: 0, notManaged: 0 };
@@ -2068,40 +2039,52 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const dailyReportSnapshotSignatureRef = useRef('');
   const pendingDailyReportSnapshotRef = useRef('');
   useEffect(() => {
-    if (readOnly || agent.role !== 'agente' || !monthlyStateLoaded) return;
+    dailyReportSnapshotSignatureRef.current = '';
+    pendingDailyReportSnapshotRef.current = '';
+  }, [agent.id, todayKey]);
+  useEffect(() => {
+    if (
+      readOnly
+      || agent.role !== 'agente'
+      || !monthlyStateLoaded
+      || selectedDayKey !== todayKey
+      || dailyAgendaSnapshotLoadedKey !== `${agent.id}:${todayKey}`
+    ) return;
     const dateParts = getElSalvadorDateParts();
     const todayIsBusinessDay = isBusinessDayOfMonth(dateParts.year, dateParts.month - 1, dateParts.day);
-    if (selectedDayKey !== todayKey && todayIsBusinessDay) return;
+    if (!todayIsBusinessDay) return;
 
-    const rows: DailyReportRow[] = selectedDayKey === todayKey
-      ? displayedDaySlots.map((slot) => {
-        const record = slot.management;
-        const values = record?.dynamicValues || {};
-        const amountValue = record?.committedAmount
-          ?? values.promiseAmount
-          ?? values.paymentAmount
-          ?? values.paymentSanMonthAmount;
-        const amount = amountValue === undefined || amountValue === null || amountValue === ''
+    const rows: DailyReportRow[] = displayedDaySlots.map((slot) => {
+      const record = slot.management;
+      const values = record?.dynamicValues || {};
+      const amountValue = record?.committedAmount
+        ?? values.promiseAmount
+        ?? values.paymentAmount
+        ?? values.paymentSanMonthAmount;
+      const amount = amountValue === undefined || amountValue === null || amountValue === ''
+        ? null
+        : Number(amountValue);
+      return {
+        turnNumber: slot.turnNumber,
+        clientCode: slot.client.code,
+        clientName: record?.clientName || slot.client.name,
+        classification: !record
+          ? 'unmanaged'
+          : isDailyManagementValid(record) ? 'valid' : 'invalid',
+        managementType: record?.agreement || record?.status || '',
+        channel: record?.channel || '',
+        promiseDate: record?.deadlineDate || String(values.promiseDate || values.deadlineDate || ''),
+        amount: amount !== null && Number.isFinite(amount) ? amount : null,
+        daysArrears: slot.client.debtVerified === false
           ? null
-          : Number(amountValue);
-        return {
-          turnNumber: slot.turnNumber,
-          clientCode: slot.client.code,
-          clientName: record?.clientName || slot.client.name,
-          classification: !record
-            ? 'unmanaged'
-            : isDailyManagementValid(record) ? 'valid' : 'invalid',
-          managementType: record?.agreement || record?.status || '',
-          channel: record?.channel || '',
-          promiseDate: record?.deadlineDate || String(values.promiseDate || values.deadlineDate || ''),
-          amount: amount !== null && Number.isFinite(amount) ? amount : null,
-          daysArrears: slot.client.debtVerified === false
-            ? null
-            : Number.isFinite(Number(slot.client.daysArrears)) ? Number(slot.client.daysArrears) : null,
-          comment: record?.observations || '',
-        };
-      })
-      : [];
+          : Number.isFinite(Number(slot.client.daysArrears)) ? Number(slot.client.daysArrears) : null,
+        comment: record?.observations || '',
+        callRoundLabel: slot.callRoundLabel,
+        balance: slot.client.debtVerified === false
+          ? null
+          : Number.isFinite(Number(slot.client.totalDebt)) ? Number(slot.client.totalDebt) : null,
+      };
+    });
     const payload = { dateKey: todayKey, rows };
     const signature = JSON.stringify(payload);
     if (
@@ -2117,7 +2100,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        if (!response.ok) throw new Error(`HTTP_${response.status}`);
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.success || !Array.isArray(result.rows)) {
+          throw new Error(`HTTP_${response.status}`);
+        }
+        setDailyAgendaSnapshot({ agentId: agent.id, dateKey: todayKey, rows: result.rows });
         dailyReportSnapshotSignatureRef.current = signature;
       } catch (error) {
         console.warn('[daily report] Could not save today’s agenda snapshot.', error);
@@ -2129,6 +2116,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     })();
   }, [
     agent.role,
+    dailyAgendaSnapshotLoadedKey,
     displayedDaySlots,
     monthlyStateLoaded,
     readOnly,

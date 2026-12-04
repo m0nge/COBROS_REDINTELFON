@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildFutureAgendaUnavailableCodes,
+  buildDailyAgendaEligibleClients,
   buildDailyAgendaPriorityPlan,
   buildDailyAgendaPriorityCodes,
   buildLatestExplicitRescheduleDates,
@@ -14,6 +15,7 @@ import {
   filterAgendaClientsByVerifiedOutstandingBalance,
   filterAgendaClientsByVerifiedMora,
   filterAgendaSlotsByEligibleCodes,
+  getExplicitRescheduledCodesForDate,
   includeVerifiedOverduePromiseCandidates,
   keepEligibleAgendaFollowUps,
   keepResolvedCodesWithoutOutstandingBalance,
@@ -608,6 +610,40 @@ test('returns the available unique work when fewer than 40 eligible clients rema
 
   assert.equal(selected.length, 35);
   assert.equal(new Set(selected.map((client) => client.code)).size, 35);
+});
+
+test('fills the 40-client quota from verified mora when portfolio mora is stale', () => {
+  const portfolio = Array.from({ length: 41 }, (_, index) => ({
+    code: `MORA${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 0,
+    debtVerified: true,
+    totalDebt: 100,
+  }));
+  const verifiedMoraByCode = Object.fromEntries(
+    portfolio.slice(0, 40).map((client, index) => [client.code, index + 1]),
+  );
+  const eligible = buildDailyAgendaEligibleClients(portfolio, verifiedMoraByCode);
+  const selected = selectDailyAgendaRefillCandidates(eligible, options({
+    priorityIndex: new Map(eligible.map((client, index) => [client.code, index])),
+  }));
+
+  assert.equal(selected.length, 40);
+  assert.ok(selected.every((client) => client.daysArrears > 0));
+  assert.equal(selected.some((client) => client.code === 'MORA41'), false);
+  assert.equal(new Set(selected.map((client) => client.code)).size, 40);
+});
+
+test('after day 21 only clients explicitly reprogrammed for that date are added', () => {
+  const explicitDates = new Map([
+    ['REPROGRAMMED-TODAY', '2026-12-22'],
+    ['REPROGRAMMED-TOMORROW', '2026-12-23'],
+    ['MISSED-RESCHEDULE', '2026-12-21'],
+  ]);
+
+  assert.deepEqual(
+    getExplicitRescheduledCodesForDate(explicitDates, '2026-12-22'),
+    ['REPROGRAMMED-TODAY'],
+  );
 });
 
 test('filters current and future days while leaving historical months unchanged', () => {

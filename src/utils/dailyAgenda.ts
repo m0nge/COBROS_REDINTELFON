@@ -57,6 +57,22 @@ export function filterAgendaClientsByVerifiedOutstandingBalance<
   );
 }
 
+export function buildDailyAgendaEligibleClients<
+  T extends DailyAgendaCandidate & {
+    daysArrears?: number;
+    moraRange?: MoraRange;
+    debtVerified?: boolean;
+    totalDebt?: number | null;
+  },
+>(
+  clients: T[],
+  verifiedMoraByCode: Record<string, number>,
+): Array<T & { daysArrears: number; moraRange: MoraRange }> {
+  return filterAgendaClientsByVerifiedOutstandingBalance(
+    filterAgendaClientsByVerifiedMora(clients, verifiedMoraByCode),
+  );
+}
+
 /**
  * Filters slots against the eligible client codes selected by the caller.
  */
@@ -768,6 +784,16 @@ export interface DailyAgendaCompositionCounts {
 
 function normalizeAgendaCode(value: string): string {
   return String(value || '').trim().toUpperCase();
+}
+
+export function getExplicitRescheduledCodesForDate(
+  explicitDateByCode: Map<string, string>,
+  dateKey: string,
+): string[] {
+  return [...explicitDateByCode.entries()]
+    .filter(([, scheduledDate]) => scheduledDate === dateKey)
+    .map(([code]) => normalizeAgendaCode(code))
+    .filter(Boolean);
 }
 
 /**

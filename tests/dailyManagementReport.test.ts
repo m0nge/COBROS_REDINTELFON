@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   createDailyReportEmailHtml,
   getDailyReportMetrics,
+  mergeDailyReportRows,
   type DailyReportRow,
 } from '../shared/dailyManagementReport.ts';
 import { nextDailyManagementReportDelayMs } from '../server/dailyManagementReports.ts';
@@ -67,6 +68,74 @@ test('daily report metrics count valid and invalid actions as compliance', () =>
     unmanaged: 1,
     compliance: 75,
   });
+});
+
+function snapshotRow(
+  clientCode: string,
+  turnNumber: number,
+  daysArrears: number | null,
+  callRoundLabel = '1ª Llamada',
+): DailyReportRow {
+  return {
+    turnNumber,
+    clientCode,
+    clientName: `Cliente ${clientCode}`,
+    classification: 'unmanaged',
+    managementType: '',
+    channel: '',
+    promiseDate: '',
+    amount: null,
+    daysArrears,
+    comment: '',
+    callRoundLabel,
+    balance: 100,
+  };
+}
+
+test('daily snapshot keeps its order, excludes current clients, and fills a missing mora slot', () => {
+  const existing = [
+    snapshotRow('AL-DIA', 1, 0),
+    ...Array.from({ length: 38 }, (_, index) =>
+      snapshotRow(`MORA${String(index + 1).padStart(2, '0')}`, index + 2, index + 1),
+    ),
+  ];
+  const incoming = Array.from({ length: 40 }, (_, index) =>
+    snapshotRow(`MORA${String(index + 1).padStart(2, '0')}`, index + 1, index + 1),
+  );
+
+  const merged = mergeDailyReportRows(existing, incoming);
+
+  assert.equal(merged.length, 40);
+  assert.equal(merged.some((row) => row.clientCode === 'AL-DIA'), false);
+  assert.equal(merged[0].clientCode, 'MORA01');
+  assert.equal(merged[37].clientCode, 'MORA38');
+  assert.equal(merged[38].clientCode, 'MORA39');
+  assert.equal(merged[39].clientCode, 'MORA40');
+  assert.deepEqual(merged.map((row) => row.turnNumber), Array.from({ length: 40 }, (_, index) => index + 1));
+});
+
+test('daily snapshot preserves an explicitly reprogrammed client without mora', () => {
+  const merged = mergeDailyReportRows(
+    [snapshotRow('REPROGRAMMED', 1, 0, 'Reprogramación programada')],
+    [snapshotRow('MORA', 1, 12)],
+  );
+
+  assert.deepEqual(merged.map((row) => row.clientCode), ['REPROGRAMMED', 'MORA']);
+});
+
+test('daily snapshot does not move a client after mora changes during the assigned day', () => {
+  const original = snapshotRow('FIXED-CLIENT', 1, 12);
+  const updated = {
+    ...snapshotRow('FIXED-CLIENT', 1, 0),
+    balance: 0,
+  };
+
+  const merged = mergeDailyReportRows([original], [updated]);
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].clientCode, 'FIXED-CLIENT');
+  assert.equal(merged[0].daysArrears, 12);
+  assert.equal(merged[0].balance, 100);
 });
 
 test('email HTML includes the branded summary and requested detail columns safely', () => {
