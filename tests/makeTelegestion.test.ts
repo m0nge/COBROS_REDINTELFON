@@ -61,6 +61,20 @@ test('maps all non-promise classifications to a future reprogramming date and ze
   assert.equal(payload?.monto_recuperado, '0');
 });
 
+test('records a no-contact attempt as managed while scheduling its follow-up', () => {
+  const payload = buildMakeTelegestionPayload({
+    ...baseInput,
+    tipificationCode: '100',
+    managed: 'S',
+    promiseDate: undefined,
+    promiseAmount: undefined,
+    rescheduleDate: '2026-06-20',
+  });
+
+  assert.equal(payload?.gestionado, 'S');
+  assert.equal(payload?.proxima_llamada, '2026-06-20 10:00');
+});
+
 test('maps payment-completed classifications without including the private receipt', () => {
   const payload = buildMakeTelegestionPayload({
     ...baseInput,

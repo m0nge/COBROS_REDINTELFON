@@ -58,11 +58,14 @@ import { sanitizeTelephoneNumber } from '../utils/phone';
 import { requiresPbxCallSelection } from '../utils/pbxManagement';
 import { normalizeToBusinessDay } from '../utils/moraLogic';
 import {
-  defaultManagedForTipification,
   gestionFieldsForTipification,
   isPaidTipificationCode,
   telegestionOutcome,
 } from '../../shared/telegestion';
+import {
+  buildManagementObservation,
+  hasNoCustomerContact,
+} from '../utils/managementObservations';
 import { TipificationCombobox } from './TipificationCombobox';
 
 const FacturasModal = lazy(() => import('./FacturasModal').then((module) => ({
@@ -370,7 +373,13 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   }, [loadReclamosSla]);
 
   // Form fields
-  const initialContact = String(existingRecord?.contactSuccess || existingValues.contacto_exitoso || '');
+  const initialTipificationCode = String(existingValues.sanTipificationCode || '');
+  const initialManagedFlag = String(existingValues.gestionado || '').toUpperCase() === 'N' ? 'N' : 'S';
+  const initialContact = initialManagedFlag === 'N'
+    ? 'No'
+    : initialTipificationCode
+      ? hasNoCustomerContact(initialTipificationCode) ? 'No' : 'Sí'
+    : String(existingRecord?.contactSuccess || existingValues.contacto_exitoso || '');
   const initialAgreement = existingRecord?.agreement || String(existingValues.acuerdo || '');
   const [managementType, setManagementType] = useState<string>(
     existingRecord?.channel || String(existingValues.contactChannel || existingValues.tipo_gestion || 'Llamada')
@@ -386,8 +395,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   );
   const [agreement, setAgreement] = useState<string>(initialAgreement);
   const [tipificationCode, setTipificationCode] = useState(
-    String(existingValues.sanTipificationCode || '')
+    initialTipificationCode
   );
+  const [managementRecordedFlag, setManagementRecordedFlag] = useState<'S' | 'N'>(initialManagedFlag);
   const [isPaymentOutcome, setIsPaymentOutcome] = useState(
     !hidePaymentOptions && (initialAgreement === 'Pago realizado' || existingValues.paymentOutcome === 'payment_received')
   );
@@ -406,6 +416,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     existingRecord?.committedAmount ? String(existingRecord.committedAmount) : ''
   );
   const [observations, setObservations] = useState<string>(initialObservations);
+  const observationsManuallyEditedRef = useRef(Boolean(initialObservations));
   const [contactName, setContactName] = useState(
     existingRecord?.contactName || String(existingValues.contactName || '')
   );
@@ -1063,10 +1074,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     }
   };
 
-  const applyTipificationOutcome = (code: string, managed: 'S' | 'N') => {
-    const outcome = telegestionOutcome(code, managed);
-    setSuccessfulContact(managed === 'S' ? 'Sí' : 'No');
-    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: managed }));
+  const applyTipificationOutcome = (code: string) => {
+    const outcome = telegestionOutcome(code, 'S');
+    setSuccessfulContact(hasNoCustomerContact(code) ? 'No' : 'Sí');
+    setManagementRecordedFlag('S');
+    setDynamicValues((previous) => ({ ...previous, sanTipificationCode: code, gestionado: 'S' }));
     if (outcome === 'payment') {
       setIsPaymentOutcome(true);
       setAgreement('Pago realizado');
@@ -1084,7 +1096,12 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const handleTipificationChange = (code: string) => {
     if (hidePaymentOptions && isPaidTipificationCode(code)) return;
     setTipificationCode(code);
-    applyTipificationOutcome(code, defaultManagedForTipification(code));
+    applyTipificationOutcome(code);
+  };
+
+  const handleObservationsChange = (value: string) => {
+    observationsManuallyEditedRef.current = true;
+    setObservations(value);
   };
 
   const missingRequiredDynamicField = activeFields.find((field) => {
@@ -1100,7 +1117,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   });
 
   const isUnifiedFlow = true;
-  const managedFlag: 'S' | 'N' = successfulContact === 'Sí' ? 'S' : 'N';
+  const managedFlag = managementRecordedFlag;
   const tipificationFields = gestionFieldsForTipification(tipificationCode, managedFlag);
   const isPromiseTipification = Boolean(tipificationFields?.promise);
   const isRescheduleTipification = Boolean(tipificationFields?.reschedule);
@@ -1118,6 +1135,26 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       : isUnifiedFlow
         ? isPromiseTipification ? 'Contactado' : 'Reprogramado'
         : successfulContact === 'Sí' ? 'Contactado' : 'Reprogramado';
+
+  const generatedObservations = buildManagementObservation({
+    clientName: client.name,
+    contactName: contactName || client.contactPerson,
+    channel: savedManagementChannel,
+    tipificationCode,
+    currency: client.country === 'GT' ? 'Q' : '$',
+    promiseAmount: committedAmount,
+    promiseDate: deadlineDate,
+    paymentAmount,
+    paymentDate,
+    paymentMadeBy,
+    rescheduleDate,
+  });
+
+  useEffect(() => {
+    if (!existingRecord && tipificationCode && !observationsManuallyEditedRef.current) {
+      setObservations(generatedObservations);
+    }
+  }, [existingRecord, generatedObservations, tipificationCode]);
   const parseMoneyAmount = (value: string) => {
     let normalized = String(value || '').trim().replace(/[^\d,.-]/g, '');
     const comma = normalized.lastIndexOf(',');
@@ -1145,8 +1182,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           : 'Selecciona una llamada PBX verificada para guardar esta gestión como llamada. Si el contacto fue por otro canal, cambia a Correo o WhatsApp; las notas se conservan.';
       setValidationReport({
         show: true,
-        contactRecorded: Boolean(successfulContact),
-        mandatoryValid: Boolean(managementType && successfulContact),
+        contactRecorded: Boolean(tipificationCode),
+        mandatoryValid: Boolean(managementType && tipificationCode),
         agreementValid: false,
         isSuccess: false,
         errorMessage,
@@ -1194,7 +1231,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     const rescheduleDateIsValid = rescheduleDate === existingRescheduleDate
       ? Boolean(rescheduleDate)
       : isValidFutureRescheduleDate(rescheduleDate, todayKey);
-    const mandatoryValid = Boolean(managementType && successfulContact && (!isUnifiedFlow || tipificationCode));
+    const mandatoryValid = Boolean(managementType && (isUnifiedFlow ? tipificationCode : successfulContact));
     const existingReceiptType = String(existingValues.paymentEvidenceMime || '');
     const existingReceiptSize = Number(existingValues.paymentEvidenceSize);
     const existingReceiptValid = Boolean(
@@ -1279,7 +1316,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
     const report = {
       show: true,
-      contactRecorded: Boolean(successfulContact),
+      contactRecorded: Boolean(tipificationCode),
       mandatoryValid,
       agreementValid,
       isSuccess,
@@ -1437,14 +1474,16 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     const exactDate = new Date().toLocaleDateString('es-SV', { day: '2-digit', month: 'short', year: 'numeric' });
     const exactTime = new Date().toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const isoTimestamp = new Date().toISOString();
-    const recordsPromise = successfulContact === 'Sí' && isPromiseAgreement;
+    const recordsPromise = isPromiseAgreement;
     const pbxCallForRecord = managementType === 'Llamada'
       && selectedPbxCall?.matchesSelectedPhone === true
       && !pbxSearchIsStale
       ? selectedPbxCall
       : null;
-    const finalAgreement = isPaymentOutcome ? 'Pago realizado' : successfulContact === 'Sí' ? agreement : 'Sin Acuerdo';
-    const finalAgreementDetails = agreementDetails;
+    const finalAgreement = isPaymentOutcome ? 'Pago realizado' : agreement;
+    const finalAgreementDetails = existingRecord
+      ? String(existingValues.agreementDetails || '')
+      : '';
     const finalObservations = observations.trim();
     const scheduledForDate = existingRecord?.scheduledForDate
       || String(existingValues.scheduledForDate || '')
@@ -1464,7 +1503,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     const dynamicValuesWithoutSubmissionId = {
       ...dynamicValues,
       sanTipificationCode: isUnifiedFlow ? tipificationCode : dynamicValues.sanTipificationCode,
-      gestionado: successfulContact === 'Sí' ? 'S' : 'N',
+      gestionado: managedFlag,
       correo1: client.email || null,
       correo2: client.email2 || null,
       tipo_gestion: savedManagementChannel,
@@ -3471,6 +3510,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   onSelect={handleTipificationChange}
                   isOptionDisabled={(code) => hidePaymentOptions && isPaidTipificationCode(code)}
                 />
+                <p className="text-[10px] text-slate-400">
+                  Al guardar, la gestión queda registrada automáticamente. La tipificación define si corresponde una promesa, un pago o una reprogramación.
+                </p>
                 {tipificationCode && (
                   <div className="grid grid-cols-1 gap-2 text-[11px] text-slate-300 sm:grid-cols-2">
                     <div><span className="text-slate-500">Cliente:</span> {client.name} ({client.code})</div>
@@ -3493,35 +3535,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   </div>
                 )}
               </div>
-              <div className="space-y-2">
-                <label className="block text-xs font-semibold text-slate-300">
-                  Gestionado <span className="text-red-400">*</span>
-                </label>
-                <select
-                  value={managedFlag}
-                  disabled={!tipificationCode}
-                  onChange={(event) => {
-                    applyTipificationOutcome(tipificationCode, event.target.value === 'S' ? 'S' : 'N');
-                  }}
-                  className="w-full rounded-xl glass-input px-3 py-2.5 text-sm disabled:opacity-70"
-                  aria-label="Gestionado"
-                >
-                  <option value="S">Sí</option>
-                  <option value="N">No</option>
-                </select>
-                <p className="text-[10px] text-slate-500">
-                  {!tipificationCode
-                    ? 'Primero elige el tipo de gestión.'
-                    : managedFlag === 'N'
-                      ? 'Sin contacto: cualquier tipificación se guarda como reprogramación en la fecha que elijas.'
-                      : isEscalateTipification
-                        ? 'Se envía al administrador y sale de tu lista. No se reprograma.'
-                        : isCloseTipification
-                          ? 'Se guarda y el cliente sale de tus listas.'
-                          : 'Si no hubo contacto, cambia a No para reprogramar.'}
-                </p>
-              </div>
-
                 {isPaymentOutcome ? (
                   <div className="space-y-4">
                     <div className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 p-4 space-y-3">
@@ -3587,10 +3600,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-300">Observaciones extra (opcional)</label>
+                      <p className="text-[10px] text-slate-500">El texto se propone automáticamente y puedes editarlo antes de guardar.</p>
                       <textarea
                         rows={3}
                         value={observations}
-                        onChange={(event) => setObservations(event.target.value)}
+                        onChange={(event) => handleObservationsChange(event.target.value)}
                         placeholder="Agrega contexto útil del pago, si aplica."
                         className="w-full px-3 py-2.5 text-xs rounded-xl glass-input resize-y"
                       />
@@ -3693,10 +3707,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-300">Observaciones libres (opcional)</label>
+                      <p className="text-[10px] text-slate-500">El texto se propone automáticamente con la tipificación y los datos ingresados; puedes editarlo.</p>
                       <textarea
                         rows={3}
                         value={observations}
-                        onChange={(event) => setObservations(event.target.value)}
+                        onChange={(event) => handleObservationsChange(event.target.value)}
                         placeholder="Agrega contexto útil de la conversación, si aplica."
                         className="w-full px-3 py-2.5 text-xs rounded-xl glass-input resize-y"
                       />
@@ -3803,10 +3818,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-300">Observaciones libres (opcional)</label>
+                      <p className="text-[10px] text-slate-500">El texto se propone automáticamente y puedes editarlo antes de guardar.</p>
                       <textarea
                         rows={3}
                         value={observations}
-                        onChange={(event) => setObservations(event.target.value)}
+                        onChange={(event) => handleObservationsChange(event.target.value)}
                         placeholder="Ej. El cliente pidió que lo llamemos después de las 3:00 p. m."
                         className="w-full px-3 py-2.5 text-xs rounded-xl glass-input resize-y"
                       />
@@ -3825,10 +3841,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     </p>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-300">Comentarios (opcional)</label>
+                      <p className="text-[10px] text-slate-500">El texto se propone automáticamente y puedes editarlo antes de guardar.</p>
                       <textarea
                         rows={3}
                         value={observations}
-                        onChange={(event) => setObservations(event.target.value)}
+                        onChange={(event) => handleObservationsChange(event.target.value)}
                         placeholder="Agrega el detalle de la gestión."
                         className="w-full px-3 py-2.5 text-xs rounded-xl glass-input resize-y"
                       />
@@ -4039,7 +4056,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     <span className={validationReport.contactRecorded ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
                       {validationReport.contactRecorded ? '✓' : '✗'}
                     </span>
-                    <span>1. Se indicó si hubo contacto.</span>
+                    <span>1. Se seleccionó una tipificación para la gestión.</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className={validationReport.mandatoryValid ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>

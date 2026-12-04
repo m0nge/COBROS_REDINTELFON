@@ -57,8 +57,8 @@ function isManaged(managed: unknown): boolean {
 }
 
 /**
- * What a tipification asks for. Any code saved as "no gestionado" (no contact)
- * is always a reschedule chosen by the agent.
+ * What a tipification asks for. Legacy rows marked "no gestionado" are
+ * interpreted as reschedules; newly recorded follow-ups are marked managed.
  */
 export function telegestionOutcome(code: string, managed: unknown): TelegestionOutcome | null {
   if (!isKnownTelegestionTipification(code)) return null;
@@ -66,11 +66,6 @@ export function telegestionOutcome(code: string, managed: unknown): TelegestionO
   if (PAID_TIPIFICATION_CODES.has(code)) return 'payment';
   if (PROMISE_TIPIFICATION_CODES.has(code)) return 'promise';
   return 'reschedule';
-}
-
-/** Default answer to "¿Gestionado?" when a tipification is chosen. */
-export function defaultManagedForTipification(code: string): 'S' | 'N' {
-  return telegestionOutcome(code, 'S') === 'reschedule' ? 'N' : 'S';
 }
 
 export function isPromiseTipificationCode(code: string, managed: unknown = 'S'): boolean {
@@ -109,7 +104,7 @@ export interface GestionFormFields {
   escalate: boolean;
 }
 
-/** Create and edit use the same fields for a tipification and "gestionado" answer. */
+/** Create and edit use the same fields for each tipification outcome. */
 export function gestionFieldsForTipification(code: string, managed: unknown = 'S'): GestionFormFields | null {
   const outcome = telegestionOutcome(code, managed);
   if (!outcome) return null;

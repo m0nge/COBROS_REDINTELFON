@@ -4,7 +4,6 @@ import {
   PAID_TIPIFICATION_CODES,
   PROMISE_TIPIFICATION_CODES,
   TELEGESTION_TIPIFICATIONS,
-  defaultManagedForTipification,
   filterTelegestionTipifications,
   gestionFieldsForTipification,
   telegestionOutcome,
@@ -42,14 +41,6 @@ test('without contact every tipification is a reschedule', () => {
   for (const { code } of TELEGESTION_TIPIFICATIONS) {
     assert.equal(telegestionOutcome(code, 'N'), 'reschedule', code);
   }
-});
-
-test('default managed answer follows the tipification group', () => {
-  assert.equal(defaultManagedForTipification('200'), 'S');
-  assert.equal(defaultManagedForTipification('413'), 'S');
-  assert.equal(defaultManagedForTipification('406'), 'N');
-  assert.equal(defaultManagedForTipification('103'), 'N');
-  assert.equal(defaultManagedForTipification('100'), 'N');
 });
 
 test('the catalog and search match the SAN list', () => {
