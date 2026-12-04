@@ -280,7 +280,7 @@ test('allows a general portfolio management after a same-day non-blocking manage
   assert.equal(makeBodies.length, 1);
 });
 
-test('blocks a general portfolio management while a promise is current', async () => {
+test('saves a new general portfolio promise even while an older promise is current', async () => {
   const existing = existingManagement({
     acuerdo: 'Promesa de Pago',
     contacto_exitoso: 'Sí',
@@ -294,10 +294,28 @@ test('blocks a general portfolio management while a promise is current', async (
   });
   const { response, insertedRows, makeBodies } = await runSync('general-portfolio', [existing]);
 
-  assert.equal(response.statusCode, 409);
-  assert.equal(response.body?.error, 'MANAGEMENT_BLOCKED_BY_FOLLOW_UP');
-  assert.equal(insertedRows.length, 0);
-  assert.equal(makeBodies.length, 0);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(makeBodies.length, 1);
+  assert.equal(insertedRows[0].monto_comprometido, 125);
+  assert.equal(existing.monto_comprometido, 100);
+});
+
+test('saves a general portfolio follow-up before an existing reschedule date', async () => {
+  const existing = existingManagement({
+    valores_dinamicos: {
+      localAuditId: 'previous-reschedule',
+      estado: 'Reprogramado',
+      rescheduleDate: '2099-12-20',
+    },
+  });
+  const { response, insertedRows, makeBodies } = await runSync('general-portfolio', [existing]);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(makeBodies.length, 1);
 });
 
 test('keeps the daily duplicate guard for normal agenda managements', async () => {

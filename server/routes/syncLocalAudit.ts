@@ -23,7 +23,6 @@ import {
 } from '../pbx.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
 import { escalateByTipification } from './escalados.js';
-import { getGeneralPortfolioManagementBlockReason } from '../../src/utils/managementEligibility.js';
 import {
   getTelegestionTipificationLabel,
   isKnownTelegestionTipification,
@@ -777,39 +776,6 @@ export default async function handler(req: any, res: any) {
       if (isAlreadyStored(record, existingRows, codeById)) {
         alreadyPresentCount += 1;
       } else {
-        if (isGeneralPortfolioManagement) {
-          const existingManagements = existingRows
-            .filter((row) => String(row.cliente_id || '') === record.clientId)
-            .map((row) => {
-              const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
-                ? row.valores_dinamicos as Record<string, unknown>
-                : {};
-              return {
-                timestamp: text(row.created_at),
-                agreement: text(row.acuerdo),
-                contactSuccess: text(row.contacto_exitoso),
-                deadlineDate: text(row.fecha_limite_pago),
-                committedAmount: Number(row.monto_comprometido) || 0,
-                validationPassed: row.validacion_exitosa === true,
-                status: text(values.estado),
-                dynamicValues: values,
-              };
-            });
-          const blockReason = getGeneralPortfolioManagementBlockReason(existingManagements, todayDate);
-          if (blockReason) {
-            throw new ApiAuthError(
-              blockReason === 'promise_pending'
-                ? 'No se puede guardar otra gestión mientras exista una promesa de pago vigente.'
-                : blockReason === 'rescheduled_future'
-                  ? 'No se puede guardar otra gestión antes de la fecha de reprogramación.'
-                  : blockReason === 'escalated'
-                    ? 'Este cliente fue escalado al administrador.'
-                    : 'Este cliente ya fue cerrado por su tipificación y no se gestiona de nuevo.',
-              409,
-              'MANAGEMENT_BLOCKED_BY_FOLLOW_UP',
-            );
-          }
-        }
         if (!isLocalStorageSync) {
           const clientDateKey = `${country}:${record.clientId}:${record.scheduledForDate}`;
           if (pendingClientDates.has(clientDateKey)) {

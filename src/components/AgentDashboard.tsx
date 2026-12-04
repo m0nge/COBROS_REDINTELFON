@@ -249,11 +249,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     rows: DailyReportRow[];
   }>({ agentId: '', dateKey: '', rows: [] });
   const [dailyAgendaSnapshotLoadedKey, setDailyAgendaSnapshotLoadedKey] = useState('');
+  const [dailyAgendaSnapshotError, setDailyAgendaSnapshotError] = useState('');
   const [generalPortfolioManagementBlocks, setGeneralPortfolioManagementBlocks] = useState<Array<{
     clientCode: string;
     reason: Exclude<GeneralPortfolioManagementBlockReason, null>;
   }>>([]);
-  const [generalPortfolioManagementBlocksVerified, setGeneralPortfolioManagementBlocksVerified] = useState(false);
   const [monthlyStateLoadedForPeriod, setMonthlyStateLoadedForPeriod] = useState('');
   const confirmedMonthlySnapshotPeriodRef = useRef('');
   const [monthlyStateError, setMonthlyStateError] = useState('');
@@ -344,7 +344,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     setAgendaRefreshSummary(null);
     setMonthlyManagedSummaries([]);
     setGeneralPortfolioManagementBlocks([]);
-    setGeneralPortfolioManagementBlocksVerified(false);
     setMonthlyStateError('');
     const params = new URLSearchParams({
       action: 'estado-mensual',
@@ -397,7 +396,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           setAgendaRefreshSummary(null);
           setMonthlyManagedSummaries([]);
           setGeneralPortfolioManagementBlocks([]);
-          setGeneralPortfolioManagementBlocksVerified(false);
           setMonthlyStateError(`No se pudo verificar la bitácora en Supabase (${managementWarning}). La agenda queda bloqueada para no mostrar gestiones como pendientes.`);
           setMonthlyStateLoadedForPeriod('');
           return;
@@ -514,7 +512,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               }))
             : [],
         );
-        setGeneralPortfolioManagementBlocksVerified(blocksVerified);
         const stateErrors = [
           monthlyWarning
             ? `Las gestiones sí se verificaron; no se pudo actualizar el estado mensual de pagos (${monthlyWarning}).`
@@ -546,7 +543,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           setAgendaRefreshSummary(null);
           setMonthlyManagedSummaries([]);
           setGeneralPortfolioManagementBlocks([]);
-          setGeneralPortfolioManagementBlocksVerified(false);
         }
       } finally {
         requestInFlight = false;
@@ -1657,6 +1653,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     if (readOnly || agent.role !== 'agente' || !monthlyStateLoaded) return;
     let active = true;
     setDailyAgendaSnapshotLoadedKey('');
+    setDailyAgendaSnapshotError('');
     setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: [] });
     void (async () => {
       try {
@@ -1668,14 +1665,15 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         if (!response.ok || !payload.success || payload.dateKey !== selectedDayKey || !Array.isArray(payload.rows)) {
           throw new Error(`HTTP_${response.status}`);
         }
-        if (active) setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: payload.rows });
+        if (active) {
+          setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: payload.rows });
+          setDailyAgendaSnapshotLoadedKey(`${agent.id}:${selectedDayKey}`);
+        }
       } catch (error) {
         if (active) {
-          setDailyAgendaSnapshot({ agentId: agent.id, dateKey: selectedDayKey, rows: [] });
+          setDailyAgendaSnapshotError('No se pudo verificar la lista guardada de este día. No se generará otra lista para evitar reemplazar tus cuentas. Actualiza la página para reintentar.');
           console.warn('[daily agenda] Could not load the saved day list.', error);
         }
-      } finally {
-        if (active) setDailyAgendaSnapshotLoadedKey(`${agent.id}:${selectedDayKey}`);
       }
     })();
     return () => {
@@ -1834,10 +1832,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const clientCode = client.code.trim().toUpperCase();
     if (
       generalPortfolio
-      && (
-        !generalPortfolioManagementBlocksVerified
-        || generalManagementBlockReasonByCode.get(clientCode)
-      )
+      && REMOVED_FROM_AGENT_LISTS_REASONS.has(generalManagementBlockReasonByCode.get(clientCode) || '')
     ) return;
     const scheduledDate = generalPortfolio ? todayKey : getClientGestionDate(client);
     const existingDayManagement = generalPortfolio
@@ -2093,6 +2088,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     ) return;
 
     pendingDailyReportSnapshotRef.current = signature;
+    setDailyAgendaSnapshot({ agentId: agent.id, dateKey: todayKey, rows });
     void (async () => {
       try {
         const response = await authenticatedApiFetch('/api/daily-report/snapshot', {
@@ -2503,34 +2499,34 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
             <ManagementMetricCard
               label="Gestiones asignadas"
-              value={monthlyStateLoaded ? todayBreakdown.assigned : '—'}
+              value={monthlyStateLoaded && dailySnapshotReadyForDay ? todayBreakdown.assigned : '—'}
               detail="Cupos de la agenda del día"
               tone="blue"
             />
             <ManagementMetricCard
               label="Gestiones válidas"
-              value={monthlyStateLoaded ? todayBreakdown.valid : '—'}
+              value={monthlyStateLoaded && dailySnapshotReadyForDay ? todayBreakdown.valid : '—'}
               detail="Promesas, acuerdos y pagos válidos"
               tone="emerald"
             />
             <ManagementMetricCard
               label="Gestiones no válidas"
-              value={monthlyStateLoaded ? todayBreakdown.notValid : '—'}
+              value={monthlyStateLoaded && dailySnapshotReadyForDay ? todayBreakdown.notValid : '—'}
               detail="Reprogramadas, no contactadas y otros resultados"
               tone="amber"
             />
             <ManagementMetricCard
               label="Sin gestión"
-              value={monthlyStateLoaded ? todayBreakdown.notManaged : '—'}
+              value={monthlyStateLoaded && dailySnapshotReadyForDay ? todayBreakdown.notManaged : '—'}
               detail="Pendientes de gestionar"
               tone="violet"
             />
             <ManagementMetricCard
               label="Cumplimiento"
-              value={!monthlyStateLoaded || todayCompliancePercent === null ? '—' : `${todayCompliancePercent}%`}
+              value={!monthlyStateLoaded || !dailySnapshotReadyForDay || todayCompliancePercent === null ? '—' : `${todayCompliancePercent}%`}
               detail={
-                !monthlyStateLoaded
-                  ? 'Cargando agenda…'
+                !monthlyStateLoaded || !dailySnapshotReadyForDay
+                  ? dailyAgendaSnapshotError ? 'Agenda sin verificar' : 'Cargando agenda…'
                   : todayCompliancePercent === null
                     ? 'Sin gestiones asignadas para este día'
                     : `${todayBreakdown.valid + todayBreakdown.notValid} de ${todayBreakdown.assigned} realizadas; pendientes excluidas`
@@ -2539,7 +2535,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             />
           </div>
 
-          {monthlyStateLoaded && activeDayPlan && selectedDayKey >= todayKey && !monthlyStateError && dailyQuotaShortfall > 0 && (
+          {dailyAgendaSnapshotError && (
+            <div role="alert" className="rounded-xl border border-red-800/70 bg-red-950/30 px-3 py-2 text-[11px] text-red-200">
+              {dailyAgendaSnapshotError}
+            </div>
+          )}
+          {monthlyStateLoaded && dailySnapshotReadyForDay && activeDayPlan && selectedDayKey >= todayKey && !monthlyStateError && dailyQuotaShortfall > 0 && (
             <div className="rounded-xl border border-amber-800/60 bg-amber-950/20 px-4 py-3 text-[11px] text-amber-200">
               Meta de {dailyQuota}: hay {todayBreakdown.assigned} gestiones asignadas para este día. Faltan {dailyQuotaShortfall}; no se duplican clientes ni se inventan gestiones.
               {selectedDayAgendaComposition && (
@@ -3055,26 +3056,19 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                       ? 'Al día'
                       : client.state === 'Pendiente' ? 'Pendiente de pago' : client.state;
                     const addManagementDisabled = !monthlyStateLoaded
-                      || !generalPortfolioManagementBlocksVerified
                       || selectedMonthKey !== currentMonthKey
-                      || Boolean(blockReason);
+                      || REMOVED_FROM_AGENT_LISTS_REASONS.has(blockReason || '');
                     const addManagementTitle = !monthlyStateLoaded
                       ? 'Espera a que se verifique la bitácora.'
-                      : !generalPortfolioManagementBlocksVerified
-                        ? 'No se pudieron verificar las promesas y reprogramaciones.'
                       : selectedMonthKey !== currentMonthKey
                         ? 'Las gestiones nuevas se registran en el mes actual.'
-                      : blockReason === 'promise_pending'
-                        ? 'Tiene una promesa de pago vigente.'
-                        : blockReason === 'rescheduled_future'
-                          ? 'Tiene una reprogramación para una fecha futura.'
-                          : blockReason === 'escalated'
-                            ? 'Escalado al administrador.'
-                            : blockReason === 'client_closed'
-                              ? 'Cliente de baja, fallecido o en proceso de baja.'
-                              : blockReason === 'client_current'
-                                ? 'Marcado como cliente al día este mes.'
-                                : 'Agregar una gestión nueva desde la cartera general.';
+                      : blockReason === 'escalated'
+                        ? 'Escalado al administrador.'
+                        : blockReason === 'client_closed'
+                          ? 'Cliente de baja, fallecido o en proceso de baja.'
+                          : blockReason === 'client_current'
+                            ? 'Marcado como cliente al día este mes.'
+                            : 'Agregar una gestión nueva desde la cartera general.';
                     return (
                       <React.Fragment key={client.code}>
                       <tr className="hover:bg-slate-800/40 transition-colors group">

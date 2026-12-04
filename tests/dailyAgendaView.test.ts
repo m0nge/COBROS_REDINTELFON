@@ -99,6 +99,31 @@ test('keeps managed rows in their assigned order within the 40-call day', () => 
   assert.equal(displayed[0].client.scheduledDay, 4);
 });
 
+test('keeps the assigned list and turn order when an unconfirmed save is absent from the ledger', () => {
+  const clients = [makeClient('ORIGINAL-A'), makeClient('ORIGINAL-B'), makeClient('NEW-CANDIDATE')];
+  const rows = clients.slice(0, 2).map((client, index) => ({
+    turnNumber: index + 1,
+    clientCode: client.code,
+    clientName: client.name,
+    classification: 'unmanaged' as const,
+    managementType: '',
+    channel: '',
+    promiseDate: '',
+    amount: null,
+    daysArrears: 30,
+    comment: '',
+    balance: 100,
+  }));
+  const changedPlan = [makeSlot(clients[2], 1), makeSlot(clients[1], 2)];
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    rows, changedPlan, clients, 4, 'SV', { target: 2, repairCurrentDay: true },
+  );
+  const displayed = buildDailyAgendaDisplaySlots(restored, [], clients, 4);
+
+  assert.deepEqual(displayed.map((slot) => slot.client.code), ['ORIGINAL-A', 'ORIGINAL-B']);
+  assert.ok(displayed.every((slot) => !slot.management));
+});
+
 test('repairs today to 40 overdue clients and leaves a saved past day unchanged', () => {
   const eligibleClients = Array.from({ length: 40 }, (_, index) => ({
     ...makeClient(`MORA${String(index + 1).padStart(2, '0')}`),
