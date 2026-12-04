@@ -7,6 +7,7 @@ import {
   getDailyAgendaDisplayCounts,
   getDailyAgendaManagementBreakdown,
   getManagementCompliancePercent,
+  restoreDailyAgendaSlotsFromSnapshot,
 } from '../src/utils/dailyAgendaView.ts';
 import {
   buildLatestExplicitRescheduleDates,
@@ -96,6 +97,65 @@ test('keeps managed rows in their assigned order within the 40-call day', () => 
   assert.equal(displayed[0].turnNumber, 1);
   assert.equal(displayed[1].turnNumber, 2);
   assert.equal(displayed[0].client.scheduledDay, 4);
+});
+
+test('repairs today to 40 overdue clients and leaves a saved past day unchanged', () => {
+  const eligibleClients = Array.from({ length: 40 }, (_, index) => ({
+    ...makeClient(`MORA${String(index + 1).padStart(2, '0')}`),
+    daysArrears: index + 1,
+  }));
+  const plannedSlots = eligibleClients.map((client, index) => makeSlot(client, index + 1));
+  const snapshotRows = [
+    {
+      turnNumber: 1,
+      clientCode: 'CURRENT',
+      clientName: 'Cliente al día',
+      classification: 'unmanaged' as const,
+      managementType: '',
+      channel: '',
+      promiseDate: '',
+      amount: null,
+      daysArrears: 0,
+      comment: '',
+      balance: 40,
+    },
+    ...eligibleClients.slice(0, 38).map((client, index) => ({
+      turnNumber: index + 2,
+      clientCode: client.code,
+      clientName: client.name,
+      classification: 'unmanaged' as const,
+      managementType: '',
+      channel: '',
+      promiseDate: '',
+      amount: null,
+      daysArrears: client.daysArrears,
+      comment: '',
+      balance: client.totalDebt,
+    })),
+  ];
+
+  const repairedToday = restoreDailyAgendaSlotsFromSnapshot(
+    snapshotRows,
+    plannedSlots,
+    eligibleClients,
+    4,
+    'SV',
+    { target: 40, repairCurrentDay: true },
+  );
+  assert.equal(repairedToday.length, 40);
+  assert.equal(new Set(repairedToday.map((slot) => slot.client.code)).size, 40);
+  assert.ok(repairedToday.every((slot) => slot.client.daysArrears > 0));
+  assert.equal(repairedToday[0].client.code, 'MORA01');
+
+  const historical = restoreDailyAgendaSlotsFromSnapshot(
+    snapshotRows,
+    plannedSlots,
+    eligibleClients,
+    4,
+    'SV',
+  );
+  assert.equal(historical.length, 39);
+  assert.equal(historical[0].client.code, 'CURRENT');
 });
 
 test('keeps a PBX management on its saved day and schedules its reschedule separately', () => {

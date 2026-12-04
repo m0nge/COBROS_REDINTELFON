@@ -12,11 +12,87 @@ export interface DailyReportRow {
   amount: number | null;
   daysArrears: number | null;
   comment: string;
+  callRoundLabel?: string;
+  balance?: number | null;
 }
 
 export interface DailyReportSnapshot {
   dateKey: string;
   rows: DailyReportRow[];
+}
+
+function normalizedClientCode(row: DailyReportRow): string {
+  return row.clientCode.trim().toUpperCase();
+}
+
+function isScheduledFollowUp(row: DailyReportRow): boolean {
+  return /reprogramaci[oó]n|promesa vencida/i.test(row.callRoundLabel || '');
+}
+
+export function mergeDailyReportRows(
+  existingRows: DailyReportRow[],
+  incomingRows: DailyReportRow[],
+  target = 40,
+): DailyReportRow[] {
+  const incomingByCode = new Map(
+    incomingRows
+      .map((row) => [normalizedClientCode(row), row] as const)
+      .filter(([code]) => Boolean(code)),
+  );
+  const merged: DailyReportRow[] = [];
+  const seenCodes = new Set<string>();
+
+  for (const existing of existingRows) {
+    const code = normalizedClientCode(existing);
+    if (!code || seenCodes.has(code)) continue;
+    const incoming = incomingByCode.get(code);
+    const row = incoming
+      ? { ...incoming, turnNumber: existing.turnNumber }
+      : existing;
+    incomingByCode.delete(code);
+    const wasEligibleAtAssignment = Number(existing.daysArrears) > 0
+      || existing.classification !== 'unmanaged'
+      || isScheduledFollowUp(existing);
+    const isCurrentlyEligible = Number(row.daysArrears) > 0
+      || row.classification !== 'unmanaged'
+      || isScheduledFollowUp(row);
+    if (
+      !wasEligibleAtAssignment
+      && !isCurrentlyEligible
+    ) continue;
+    seenCodes.add(code);
+    merged.push({
+      ...row,
+      turnNumber: merged.length + 1,
+      callRoundLabel: existing.callRoundLabel || row.callRoundLabel,
+      daysArrears: Number(existing.daysArrears) > 0 ? existing.daysArrears : row.daysArrears,
+      balance: Number(existing.daysArrears) > 0 && existing.balance !== undefined
+        ? existing.balance
+        : row.balance,
+    });
+  }
+
+  const maxRows = Math.max(Math.max(0, target), merged.length);
+  for (const row of incomingRows) {
+    const code = normalizedClientCode(row);
+    if (
+      !code
+      || seenCodes.has(code)
+      || (
+        merged.length >= maxRows
+        && row.classification === 'unmanaged'
+      )
+    ) continue;
+    if (
+      row.daysArrears === 0
+      && row.classification === 'unmanaged'
+      && !isScheduledFollowUp(row)
+    ) continue;
+    seenCodes.add(code);
+    merged.push({ ...row, turnNumber: merged.length + 1 });
+  }
+
+  return merged;
 }
 
 export interface DailyReportMetadata {

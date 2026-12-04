@@ -1,7 +1,12 @@
 import type { Client, GestionAuditRecord } from '../types';
-import type { ScheduledCallSlot } from './moraLogic';
+import {
+  BUSINESS_HOURS_SLOTS,
+  calculateMoraRange,
+  type ScheduledCallSlot,
+} from './moraLogic';
 import { isComplianceEligibleManagement } from './gestionDates';
 import { telegestionOutcome } from '../../shared/telegestion';
+import type { DailyReportRow } from '../../shared/dailyManagementReport';
 
 export interface DailyAgendaDisplaySlot extends ScheduledCallSlot {
   management?: GestionAuditRecord;
@@ -172,4 +177,114 @@ export function buildDailyAgendaDisplaySlots(
     });
 
   return [...assignedSlots, ...extraManagedSlots];
+}
+
+export function restoreDailyAgendaSlotsFromSnapshot(
+  rows: DailyReportRow[],
+  plannedSlots: ScheduledCallSlot[],
+  clients: Client[],
+  selectedDay: number,
+  country: Client['country'],
+  options: {
+    target?: number;
+    repairCurrentDay?: boolean;
+    protectedCodes?: Iterable<string>;
+  } = {},
+): ScheduledCallSlot[] {
+  const normalizeCode = (value: string) => value.trim().toUpperCase();
+  const plannedByCode = new Map(
+    plannedSlots.map((slot) => [normalizeCode(slot.client.code), slot]),
+  );
+  const clientsByCode = new Map(
+    clients
+      .filter((client) => client.country === country)
+      .map((client) => [normalizeCode(client.code), client]),
+  );
+  const protectedCodes = new Set(
+    [...(options.protectedCodes || [])].map(normalizeCode),
+  );
+  const seenCodes = new Set<string>();
+  const restored: ScheduledCallSlot[] = [];
+  const orderedRows = rows.slice().sort((left, right) => left.turnNumber - right.turnNumber);
+
+  for (const row of orderedRows) {
+    const code = normalizeCode(row.clientCode);
+    if (!code || seenCodes.has(code)) continue;
+    const planned = plannedByCode.get(code);
+    const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(
+      row.callRoundLabel || planned?.callRoundLabel || '',
+    );
+    const plannedIsEligible = Number(planned?.client.daysArrears) > 0
+      || /reprogramaci[oó]n|promesa vencida/i.test(planned?.callRoundLabel || '');
+    if (
+      options.repairCurrentDay
+      && !(Number(row.daysArrears) > 0)
+      && row.classification === 'unmanaged'
+      && !isScheduledFollowUp
+      && !plannedIsEligible
+      && !protectedCodes.has(code)
+    ) continue;
+
+    const daysArrears = row.daysArrears ?? 0;
+    const balance = row.balance === null || row.balance === undefined
+      ? null
+      : Number(row.balance);
+    const client = planned?.client || clientsByCode.get(code) || {
+      code,
+      name: row.clientName || code,
+      country,
+      totalDebt: balance !== null && Number.isFinite(balance) ? balance : 0,
+      debtVerified: balance !== null && Number.isFinite(balance),
+      daysArrears,
+      moraRange: calculateMoraRange(daysArrears),
+      state: 'Pendiente' as const,
+      priority: daysArrears >= 90 ? 'Alta' as const : daysArrears > 30 ? 'Media' as const : 'Normal' as const,
+      invoiceDate: '',
+      dueDate: '',
+    };
+    const turnNumber = restored.length + 1;
+    const callRound = planned?.callRound || 1;
+    const callRoundLabel = planned?.callRoundLabel
+      || row.callRoundLabel
+      || 'Asignación conservada';
+    restored.push({
+      ...(planned || {}),
+      client: {
+        ...client,
+        scheduledDay: selectedDay,
+        callRound,
+        callRoundLabel,
+      },
+      scheduledDay: selectedDay,
+      callRound,
+      callRoundLabel,
+      turnNumber,
+      timeSlot: planned?.timeSlot || BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+    });
+    seenCodes.add(code);
+  }
+
+  if (options.repairCurrentDay && options.target !== undefined) {
+    for (const slot of plannedSlots) {
+      if (restored.length >= options.target) break;
+      const code = normalizeCode(slot.client.code);
+      const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(slot.callRoundLabel);
+      if (
+        !code
+        || seenCodes.has(code)
+        || (Number(slot.client.daysArrears) <= 0 && !isScheduledFollowUp)
+      ) continue;
+      const turnNumber = restored.length + 1;
+      restored.push({
+        ...slot,
+        client: { ...slot.client, scheduledDay: selectedDay },
+        scheduledDay: selectedDay,
+        turnNumber,
+        timeSlot: slot.timeSlot || BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+      });
+      seenCodes.add(code);
+    }
+  }
+
+  return restored;
 }
