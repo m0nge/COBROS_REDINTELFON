@@ -14,6 +14,7 @@ export interface DailyReportRow {
   comment: string;
   callRoundLabel?: string;
   balance?: number | null;
+  outsideAgenda?: boolean;
 }
 
 export interface DailyReportSnapshot {
@@ -101,10 +102,12 @@ export interface DailyReportMetadata {
 }
 
 export function getDailyReportMetrics(rows: DailyReportRow[]) {
-  const assigned = rows.length;
-  const valid = rows.filter((row) => row.classification === 'valid').length;
-  const invalid = rows.filter((row) => row.classification === 'invalid').length;
-  const unmanaged = rows.filter((row) => row.classification === 'unmanaged').length;
+  const assignedRows = rows.filter((row) => row.outsideAgenda !== true);
+  const assigned = assignedRows.length;
+  const valid = assignedRows.filter((row) => row.classification === 'valid').length;
+  const invalid = assignedRows.filter((row) => row.classification === 'invalid').length;
+  const unmanaged = assignedRows.filter((row) => row.classification === 'unmanaged').length;
+  const outsideAgenda = rows.filter((row) => row.outsideAgenda === true).length;
   const managed = valid + invalid;
 
   return {
@@ -113,6 +116,7 @@ export function getDailyReportMetrics(rows: DailyReportRow[]) {
     valid,
     invalid,
     unmanaged,
+    outsideAgenda,
     compliance: assigned > 0 ? Number(((managed / assigned) * 100).toFixed(1)) : 0,
   };
 }
@@ -219,7 +223,7 @@ export function createDailyReportEmailHtml(
 
   const tableRows = snapshot.rows.map((row, index) => {
     const rowBackground = index % 2 === 0 ? '#303030' : '#292929';
-    const managementType = row.managementType || (row.classification === 'unmanaged' ? 'Sin gestión' : 'Gestión registrada');
+    const managementType = `${row.managementType || (row.classification === 'unmanaged' ? 'Sin gestión' : 'Gestión registrada')}${row.outsideAgenda ? ' · Fuera de agenda' : ''}`;
     const managementTypeHtml = `
       <span style="color:#f1f3f6;font-weight:700;">${escapeHtml(managementType)}</span>
       <br><span style="color:${classificationColor(row.classification)};font-size:10px;">${escapeHtml(classificationLabel(row.classification))}${row.channel ? ` · ${escapeHtml(row.channel)}` : ''}</span>
@@ -275,6 +279,7 @@ export function createDailyReportEmailHtml(
     <tr>
       <td style="padding:4px 20px 16px;color:#c4c8ce;font:11px Arial,sans-serif;">
         ${metrics.managed} de ${metrics.assigned} asignadas con gestión · Cumplimiento = (válidas + no válidas) ÷ asignadas.
+        ${metrics.outsideAgenda ? `<br>${metrics.outsideAgenda} gestiones registradas fuera de la agenda; se muestran en el detalle y no se cuentan para el cumplimiento.` : ''}
       </td>
     </tr>
     <tr>

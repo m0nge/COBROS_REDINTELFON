@@ -433,7 +433,9 @@ export default async function handler(req: any, res: any) {
     }
     assertAgentCountryAccess(context, country);
 
-    const assignedCodes = await getAssignedClientCodes(context);
+    const assignedCodes = isGeneralPortfolioManagement
+      ? new Set<string>()
+      : await getAssignedClientCodes(context);
     const prepared: PreparedRecord[] = [];
     let skippedCount = 0;
     let pbxCallOmittedCount = 0;
@@ -469,7 +471,7 @@ export default async function handler(req: any, res: any) {
         !sourceId
         || seenIds.has(sourceId)
         || !clientCode
-        || !assignedCodes.has(clientCode)
+        || (!isGeneralPortfolioManagement && !assignedCodes.has(clientCode))
         || text(record.country).toUpperCase() !== country
         || !belongsToAuthenticatedAgent(record, context)
         || Number.isNaN(timestamp.getTime())

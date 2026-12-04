@@ -7,7 +7,7 @@ import {
   type DailyReportRow,
 } from '../shared/dailyManagementReport.js';
 import { getElSalvadorDateKey } from './managementDates.js';
-import { supabaseRestRequest } from './supabaseAuth.js';
+import { ApiAuthError, supabaseRestRequest } from './supabaseAuth.js';
 
 const REPORT_RECIPIENTS = [
   { email: 'mdcastillo@red.com.sv', country: 'SV', cc: ['lfarela@red.com.sv', 'jjimenez@red.com.sv', 'fespinal@red.com.sv'] },
@@ -77,9 +77,117 @@ function reportRows(value: unknown): DailyReportRow[] | null {
       amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
       daysArrears: row.daysArrears === null || row.daysArrears === undefined ? null : Number(row.daysArrears),
       comment: String(row.comment || ''),
+      outsideAgenda: row.outsideAgenda === true,
     });
   }
   return rows;
+}
+
+function elSalvadorDayRange(dateKey: string): { from: string; to: string } {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const start = Date.UTC(year, month - 1, day, 6);
+  return {
+    from: new Date(start).toISOString(),
+    to: new Date(start + 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
+function managementReportRow(record: Record<string, unknown>): DailyReportRow | null {
+  const client = Array.isArray(record.clientes) ? record.clientes[0] : record.clientes;
+  if (!client || typeof client !== 'object') return null;
+  const clientRow = client as Record<string, unknown>;
+  const clientCode = String(clientRow.codigo || '').trim();
+  if (!clientCode) return null;
+  const values = record.valores_dinamicos && typeof record.valores_dinamicos === 'object'
+    ? record.valores_dinamicos as Record<string, unknown>
+    : {};
+  const agreement = String(record.acuerdo || '');
+  const agreementLower = agreement.trim().toLocaleLowerCase();
+  const contact = String(record.contacto_exitoso || '').normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').trim().toLocaleLowerCase();
+  const amount = Number(record.monto_comprometido ?? values.promiseAmount ?? values.paymentAmount);
+  const deadlineDate = String(record.fecha_limite_pago || values.deadlineDate || values.promiseDate || '');
+  const isPromise = agreementLower === 'promesa de pago' || agreementLower === 'negociación de cuotas';
+  const isPayment = agreementLower === 'pago realizado' || values.paymentOutcome === 'payment_received';
+  const isValidPromise = isPromise
+    && record.validacion_exitosa !== false
+    && contact === 'si'
+    && Boolean(deadlineDate)
+    && amount > 0;
+  const isValidPayment = isPayment
+    && record.validacion_exitosa !== false
+    && values.estado === 'Resuelto'
+    && (
+      values.summaryOnly === true
+      || Boolean(values.paymentDate && values.paymentEvidencePath)
+    );
+  return {
+    turnNumber: 0,
+    clientCode,
+    clientName: String(clientRow.nombre || clientCode),
+    classification: isValidPromise || isValidPayment ? 'valid' : 'invalid',
+    managementType: agreement,
+    channel: String(record.tipo_gestion || ''),
+    promiseDate: deadlineDate,
+    amount: Number.isFinite(amount) ? amount : null,
+    daysArrears: null,
+    comment: String(record.observaciones || ''),
+    callRoundLabel: String(values.callRoundLabel || ''),
+  };
+}
+
+export function mergeLedgerRows(
+  assignedRows: DailyReportRow[],
+  managementRows: DailyReportRow[],
+): DailyReportRow[] {
+  const latestByCode = new Map<string, DailyReportRow>();
+  for (const row of managementRows) {
+    latestByCode.set(row.clientCode.trim().toUpperCase(), row);
+  }
+
+  const rows: DailyReportRow[] = assignedRows.map((assigned) => {
+    const code = assigned.clientCode.trim().toUpperCase();
+    const management = latestByCode.get(code);
+    if (!management) {
+      return {
+        ...assigned,
+        classification: 'unmanaged' as const,
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        comment: '',
+      };
+    }
+    latestByCode.delete(code);
+    return {
+      ...assigned,
+      ...management,
+      turnNumber: assigned.turnNumber,
+      outsideAgenda: false,
+      daysArrears: assigned.daysArrears,
+      balance: assigned.balance,
+      callRoundLabel: assigned.callRoundLabel || management.callRoundLabel,
+    };
+  });
+
+  for (const management of latestByCode.values()) {
+    rows.push({
+      ...management,
+      turnNumber: rows.length + 1,
+      outsideAgenda: true,
+    });
+  }
+  return rows;
+}
+
+function safeErrorCode(error: unknown): string {
+  if (error instanceof ApiAuthError) {
+    const reference = error.message.match(/Referencia:\s*([A-Z0-9_:-]+)/)?.[1];
+    return reference ? `${error.code}:${reference}` : error.code;
+  }
+  const message = error instanceof Error ? error.message : '';
+  return /^[A-Z0-9_:-]+$/.test(message) ? message : 'UNKNOWN_ERROR';
 }
 
 function dateLabel(dateKey: string, country: DailyReportCountry): string {
@@ -124,6 +232,32 @@ export async function runDailyManagementReports(now = new Date()) {
   const reportsByAgentId = new Map<string, Record<string, unknown>>(
     reportRowsResult.map((report: Record<string, unknown>) => [String(report.agente_id || ''), report]),
   );
+  const { from: reportStart, to: reportEnd } = elSalvadorDayRange(reportDate);
+  const managementParams = new URLSearchParams({
+    select: 'agente_id,tipo_gestion,contacto_exitoso,acuerdo,fecha_limite_pago,monto_comprometido,observaciones,valores_dinamicos,validacion_exitosa,created_at,clientes!inner(codigo,nombre,pais)',
+    agente_id: `in.(${activeIds.join(',')})`,
+    and: `(created_at.gte.${reportStart},created_at.lt.${reportEnd})`,
+    order: 'created_at.asc,id.asc',
+    limit: '1000',
+  });
+  const { body: managementRowsResult } = await supabaseRestRequest(
+    `bitacora_gestiones?${managementParams.toString()}`,
+  );
+  if (!Array.isArray(managementRowsResult)) throw new Error('DAILY_REPORT_MANAGEMENT_LOOKUP_INVALID');
+  const managementRowsByAgentId = new Map<string, DailyReportRow[]>();
+  const countryByAgentId = new Map([...activeAgents.values()].map((agent) => [agent.id, agent.country]));
+  for (const record of managementRowsResult as Record<string, unknown>[]) {
+    const agentId = String(record.agente_id || '');
+    const row = managementReportRow(record);
+    const client = Array.isArray(record.clientes) ? record.clientes[0] : record.clientes;
+    const clientCountry = client && typeof client === 'object'
+      ? String((client as Record<string, unknown>).pais || '')
+      : '';
+    if (!row || countryByAgentId.get(agentId) !== clientCountry) continue;
+    const agentRows = managementRowsByAgentId.get(agentId) || [];
+    agentRows.push(row);
+    managementRowsByAgentId.set(agentId, agentRows);
+  }
 
   const { transport, from } = smtpTransport();
   const logoPath = fileURLToPath(new URL('../public/red_logo.jpg', import.meta.url));
@@ -135,26 +269,46 @@ export async function runDailyManagementReports(now = new Date()) {
     for (const recipient of REPORT_RECIPIENTS) {
       const agentId = activeAgents.get(recipient.email);
       const report = agentId ? reportsByAgentId.get(agentId.id) : undefined;
-      if (!agentId || !report || report.enviado_en) {
+      if (!agentId || report?.enviado_en) {
         skipped += 1;
-        if (!report) console.warn(`[daily report] No agenda snapshot for ${recipient.email} on ${reportDate}.`);
         continue;
       }
-      if (agentId.country !== recipient.country || report.pais !== recipient.country) {
+      if (agentId.country !== recipient.country || (report && report.pais !== recipient.country)) {
         skipped += 1;
         console.error(`[daily report] Country mismatch for ${recipient.email}; delivery skipped.`);
         continue;
       }
-      const rows = reportRows(report.filas);
-      if (!rows) {
+      const assignedRows = report ? reportRows(report.filas) : [];
+      if (!assignedRows) {
         skipped += 1;
         console.error(`[daily report] Invalid agenda snapshot for ${recipient.email} on ${reportDate}.`);
         continue;
       }
+      const rows = mergeLedgerRows(
+        assignedRows,
+        managementRowsByAgentId.get(agentId.id) || [],
+      );
+      if (rows.length === 0) {
+        skipped += 1;
+        if (!report) console.warn(`[daily report] No agenda snapshot or managements for ${recipient.email} on ${reportDate}.`);
+        continue;
+      }
       const country = recipient.country;
-      const agentName = String(report.nombre_agente || recipient.email);
+      const agentName = String(report?.nombre_agente || recipient.email);
       const subject = `Reporte diario de cobranza · ${country === 'SV' ? 'El Salvador' : 'Guatemala'} · ${dateLabel(reportDate, country)}`;
       const html = createDailyReportEmailHtml({ dateKey: reportDate, rows }, { agentName, country });
+      await supabaseRestRequest('reportes_agenda_diaria?on_conflict=agente_id,fecha', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          agente_id: agentId.id,
+          fecha: reportDate,
+          pais: country,
+          nombre_agente: String(report?.nombre_agente || recipient.email),
+          filas: rows,
+          actualizado_en: new Date().toISOString(),
+        }),
+      });
       const claimTime = new Date();
       const claimTimeIso = claimTime.toISOString();
       const staleClaimParams = new URLSearchParams({
@@ -250,8 +404,7 @@ export function startDailyManagementReportJob() {
       console.info(`[daily report] Run complete for ${result.reportDate}: ${result.sent} sent, ${result.skipped} skipped, ${result.failed} failed.`);
       shouldRetry = result.failed > 0;
     } catch (error) {
-      const code = error instanceof Error ? error.message : 'UNKNOWN_ERROR';
-      console.error(`[daily report] Run failed: ${/^[A-Z0-9_:-]+$/.test(code) ? code : 'UNKNOWN_ERROR'}.`);
+      console.error(`[daily report] Run failed: ${safeErrorCode(error)}.`);
       shouldRetry = true;
     }
     if (stopped) return;
