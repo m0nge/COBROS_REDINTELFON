@@ -1255,7 +1255,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     if (isPaymentOutcome && !receiptTypeValid) reasons.push('Adjunta un comprobante en PDF, JPG, PNG, WEBP o GIF.');
     if (isPaymentOutcome && !receiptSizeValid) reasons.push('El comprobante no puede superar 50 MB.');
     if (!isUnifiedFlow && successfulContact === 'Sí' && !isPromiseAgreement && !isPaymentOutcome) reasons.push('Completa el formulario de promesa de pago.');
-    if (isUnifiedFlow && isPromiseTipification && phoneDigits.length < 8) reasons.push('El teléfono debe tener al menos 8 dígitos.');
+    if (isUnifiedFlow && isPromiseTipification) {
+      if (phoneDigits.length < 8) reasons.push('El teléfono debe tener al menos 8 dígitos.');
+      if (!isPromiseDateValid) reasons.push('Selecciona una fecha de promesa dentro del mes actual, no vencida.');
+      if (!Number.isFinite(amount) || amount <= 0) reasons.push('Ingresa un monto de promesa mayor a cero.');
+    }
     if (!isUnifiedFlow && successfulContact === 'Sí' && isPromiseAgreement) {
       if (contactNameLetters <= 5) reasons.push('El nombre de contacto debe tener más de 5 letras.');
       if (usesEmailForContact && !emailIsValid) reasons.push('Ingresa un correo electrónico válido para el contacto.');
