@@ -207,7 +207,7 @@ test('refreshes stale assigned SAN snapshots before calculating agenda eligibili
   }
 });
 
-test('admin inspection scopes agenda eligibility to the selected agent portfolio', async () => {
+test('admin inspection keeps agenda eligibility scoped and loads the selected agent historical records', async () => {
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
   const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -216,6 +216,7 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
   const priorMonth = previousMonthKey(month);
   const verifiedAt = now.toISOString();
   const code = 'CL000001';
+  const historicalCode = 'CL000002';
   const todayKey = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/El_Salvador',
     year: 'numeric',
@@ -268,6 +269,21 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
       paymentOutcome: 'payment_received',
     },
   };
+  const historicalManagement = {
+    ...management,
+    id: 'management-historical-client',
+    cliente_id: 'client-formerly-assigned',
+    agente_id: 'agent-1',
+    acuerdo: 'Sin Acuerdo',
+    fecha_limite_pago: null,
+    monto_comprometido: 0,
+    created_at: `${month}-16T12:00:00-06:00`,
+    valores_dinamicos: {
+      periodMonth: month,
+      scheduledForDate: `${month}-16`,
+      estado: 'Contactado',
+    },
+  };
   const client = {
     id: 'client-1',
     codigo: code,
@@ -275,6 +291,12 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
     pais: 'SV',
     dias_mora: 25,
     updated_at: verifiedAt,
+  };
+  const formerlyAssignedClient = {
+    id: 'client-formerly-assigned',
+    codigo: historicalCode,
+    nombre: 'Cliente gestionado ayer',
+    pais: 'SV',
   };
   const requests: URL[] = [];
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
@@ -316,6 +338,11 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
     }
     if (url.pathname.endsWith('/rest/v1/clientes')) {
       if (method === 'PATCH') return new Response(null, { status: 204 });
+      const idFilter = url.searchParams.get('id') || '';
+      if (idFilter.startsWith('in.(')) {
+        const ids = new Set(idFilter.slice(4, -1).split(','));
+        return json([client, formerlyAssignedClient].filter((row) => ids.has(row.id)));
+      }
       return json([client]);
     }
     if (url.pathname.endsWith('/rest/v1/estado_cartera_mensual')) {
@@ -347,7 +374,7 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
     if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
       if (url.searchParams.has('valores_dinamicos->>periodMonth')) return json([otherAgentPayment]);
       const agentFilter = url.searchParams.get('agente_id');
-      const rows = [management, otherAgentPromise];
+      const rows = [management, historicalManagement, otherAgentPromise];
       return json(agentFilter
         ? rows.filter((row) => row.agente_id === agentFilter.replace(/^eq\./, ''))
         : rows);
@@ -396,12 +423,22 @@ test('admin inspection scopes agenda eligibility to the selected agent portfolio
       clientCode: code,
       scheduledForDate: `${month}-15`,
       promiseVerificationStatus: 'unpaid',
+    }, {
+      id: 'management-historical-client',
+      agentId: 'agent-1',
+      clientCode: historicalCode,
+      scheduledForDate: `${month}-16`,
+      promiseVerificationStatus: undefined,
     }]);
     const managedQuery = requests.find((url) =>
       url.pathname.endsWith('/rest/v1/bitacora_gestiones'),
     );
     assert.equal(managedQuery?.searchParams.get('agente_id'), 'eq.agent-1');
-    assert.equal(managedQuery?.searchParams.get('cliente_id'), 'in.(client-1)');
+    assert.equal(managedQuery?.searchParams.get('cliente_id'), null);
+    assert.ok(requests.some((url) =>
+      url.pathname.endsWith('/rest/v1/clientes')
+      && url.searchParams.get('id') === 'in.(client-formerly-assigned)',
+    ));
     const previousPaymentQuery = requests.find((url) =>
       url.pathname.endsWith('/rest/v1/bitacora_gestiones')
       && !url.searchParams.has('agente_id'),
