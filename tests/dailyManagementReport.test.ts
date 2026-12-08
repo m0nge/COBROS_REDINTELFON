@@ -6,7 +6,11 @@ import {
   mergeDailyReportRows,
   type DailyReportRow,
 } from '../shared/dailyManagementReport.ts';
-import { mergeLedgerRows, nextDailyManagementReportDelayMs } from '../server/dailyManagementReports.ts';
+import {
+  getPendingDailyManagementReportDates,
+  mergeLedgerRows,
+  nextDailyManagementReportDelayMs,
+} from '../server/dailyManagementReports.ts';
 
 const rows: DailyReportRow[] = [
   {
@@ -260,4 +264,22 @@ test('scheduler targets 7am in El Salvador local time', () => {
 
   assert.equal(nextDailyManagementReportDelayMs(beforeSeven), 60 * 60 * 1000);
   assert.equal(nextDailyManagementReportDelayMs(afterSeven), 23.5 * 60 * 60 * 1000);
+});
+
+test('daily report retries unsent snapshots from the previous seven days', () => {
+  const dates = getPendingDailyManagementReportDates('2026-12-07', [
+    { fecha: '2026-12-04' },
+    { fecha: '2026-12-05', enviado_en: '2026-12-06T13:00:00.000Z' },
+    { fecha: '2026-12-06' },
+    { fecha: '2026-12-07', enviado_en: '2026-12-08T13:00:00.000Z' },
+  ], ['2026-12-04', '2026-12-08']);
+
+  assert.deepEqual(dates, ['2026-12-04', '2026-12-06']);
+});
+
+test('daily report retries the previous date when no snapshot exists', () => {
+  assert.deepEqual(
+    getPendingDailyManagementReportDates('2026-12-07', [], ['2026-12-05', '2026-12-07']),
+    ['2026-12-05', '2026-12-07'],
+  );
 });
