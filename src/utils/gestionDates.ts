@@ -99,6 +99,12 @@ export function getManagementScheduledDateKey(
   return getRecordDateKey(record);
 }
 
+export function getManagementActivityDateKey(
+  record: Pick<GestionAuditRecord, 'timestamp' | 'date' | 'scheduledForDate' | 'dynamicValues'>,
+): string | null {
+  return getRecordDateKey(record) || getManagementScheduledDateKey(record);
+}
+
 export function isPersistedManagement(record: Pick<GestionAuditRecord, 'id'>): boolean {
   return Boolean(String(record.id || '').trim());
 }
