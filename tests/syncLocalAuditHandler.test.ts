@@ -9,6 +9,7 @@ async function runSync(
   webhookStatus = 200,
   actorRole: 'agente' | 'admin' = 'agente',
   clientAssigned = true,
+  firstInsertFailure?: 'before-commit' | 'after-commit',
 ) {
   clearSapCobrosPortfolioCache();
   const originalFetch = globalThis.fetch;
@@ -31,6 +32,7 @@ async function runSync(
   const promiseDate = nextDayKey.slice(0, 7) === today.slice(0, 7) ? nextDayKey : today;
   const requests: Array<{ method: string; url: string }> = [];
   let insertedRows: Array<Record<string, any>> = [];
+  let bitacoraInsertAttempts = 0;
   const makeBodies: Array<Record<string, unknown>> = [];
 
   process.env.SUPABASE_URL = 'https://supabase.example.invalid';
@@ -89,7 +91,16 @@ async function runSync(
     }
     if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
       if (method === 'POST') {
-        insertedRows = JSON.parse(String(init?.body || '[]'));
+        const submittedRows = JSON.parse(String(init?.body || '[]'));
+        bitacoraInsertAttempts += 1;
+        if (bitacoraInsertAttempts === 1 && firstInsertFailure === 'before-commit') {
+          return Response.json({ message: 'temporary database failure' }, { status: 503 });
+        }
+        if (bitacoraInsertAttempts === 1 && firstInsertFailure === 'after-commit') {
+          existingRows.push(...submittedRows);
+          return Response.json({ message: 'response lost after commit' }, { status: 503 });
+        }
+        insertedRows = submittedRows;
         return Response.json(
           insertedRows.map((row, index) => ({ ...row, id: `management-${index + 1}` })),
           { status: 201 },
@@ -155,7 +166,15 @@ async function runSync(
       },
     }, response);
 
-    return { response, insertedRows, makeBodies, requests, today };
+    return {
+      response,
+      insertedRows,
+      existingRows,
+      makeBodies,
+      requests,
+      today,
+      bitacoraInsertAttempts,
+    };
   } finally {
     globalThis.fetch = originalFetch;
     if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
@@ -220,6 +239,45 @@ test('persists a live management using only columns in the documented schema', a
     requests.findIndex((request) => request.url.includes('/rest/v1/bitacora_gestiones'))
     < requests.findIndex((request) => request.url.includes('make.example.invalid')),
   );
+});
+
+test('retries a transient database failure before the management is stored', async () => {
+  const { response, insertedRows, makeBodies, bitacoraInsertAttempts } = await runSync(
+    'live',
+    [],
+    200,
+    'agente',
+    true,
+    'before-commit',
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.success, true);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(response.body?.makeSync?.status, 'saved');
+  assert.equal(bitacoraInsertAttempts, 2);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(makeBodies.length, 1);
+});
+
+test('verifies a committed management before retrying an ambiguous database failure', async () => {
+  const { response, insertedRows, existingRows, makeBodies, bitacoraInsertAttempts } = await runSync(
+    'live',
+    [],
+    200,
+    'agente',
+    true,
+    'after-commit',
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.success, true);
+  assert.equal(response.body?.importedCount, 0);
+  assert.equal(response.body?.alreadyPresentCount, 1);
+  assert.equal(bitacoraInsertAttempts, 1);
+  assert.equal(existingRows.length, 1);
+  assert.equal(insertedRows.length, 0);
+  assert.equal(makeBodies.length, 1);
 });
 
 test('keeps a live management in the database when Make rejects the webhook', async () => {

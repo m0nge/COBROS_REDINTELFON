@@ -53,6 +53,7 @@ function normalizeRows(value: unknown): DailyReportRow[] | null {
       comment: text(row.comment, 2000),
       callRoundLabel: text(row.callRoundLabel, 120),
       balance,
+      outsideAgenda: row.outsideAgenda === true,
     });
   }
   return rows;

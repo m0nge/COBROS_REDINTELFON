@@ -30,6 +30,15 @@ function isScheduledFollowUp(row: DailyReportRow): boolean {
   return /reprogramaci[oó]n|promesa vencida/i.test(row.callRoundLabel || '');
 }
 
+function isOutsideAgendaRow(row: DailyReportRow): boolean {
+  return row.outsideAgenda === true
+    || (
+      row.classification !== 'unmanaged'
+      && !(Number(row.daysArrears) > 0)
+      && !isScheduledFollowUp(row)
+    );
+}
+
 export function mergeDailyReportRows(
   existingRows: DailyReportRow[],
   incomingRows: DailyReportRow[],
@@ -40,7 +49,8 @@ export function mergeDailyReportRows(
       .map((row) => [normalizedClientCode(row), row] as const)
       .filter(([code]) => Boolean(code)),
   );
-  const merged: DailyReportRow[] = [];
+  const assignedRows: DailyReportRow[] = [];
+  const outsideRows: DailyReportRow[] = [];
   const seenCodes = new Set<string>();
 
   for (const existing of existingRows) {
@@ -51,49 +61,60 @@ export function mergeDailyReportRows(
       ? { ...incoming, turnNumber: existing.turnNumber }
       : existing;
     incomingByCode.delete(code);
+    const mergedRow = {
+      ...row,
+      outsideAgenda: existing.outsideAgenda === true || incoming?.outsideAgenda === true,
+      daysArrears: Number(existing.daysArrears) > 0 ? existing.daysArrears : row.daysArrears,
+      balance: Number(existing.daysArrears) > 0 && existing.balance !== undefined
+        ? existing.balance
+        : row.balance,
+    };
     const wasEligibleAtAssignment = Number(existing.daysArrears) > 0
       || existing.classification !== 'unmanaged'
       || isScheduledFollowUp(existing);
-    const isCurrentlyEligible = Number(row.daysArrears) > 0
-      || row.classification !== 'unmanaged'
-      || isScheduledFollowUp(row);
+    const isCurrentlyEligible = Number(mergedRow.daysArrears) > 0
+      || mergedRow.classification !== 'unmanaged'
+      || isScheduledFollowUp(mergedRow);
     if (
       !wasEligibleAtAssignment
       && !isCurrentlyEligible
     ) continue;
     seenCodes.add(code);
-    merged.push({
-      ...row,
-      turnNumber: merged.length + 1,
+    const preservedRow = {
+      ...mergedRow,
+      turnNumber: existing.turnNumber,
       callRoundLabel: existing.callRoundLabel || row.callRoundLabel,
-      daysArrears: Number(existing.daysArrears) > 0 ? existing.daysArrears : row.daysArrears,
-      balance: Number(existing.daysArrears) > 0 && existing.balance !== undefined
-        ? existing.balance
-        : row.balance,
-    });
+    };
+    if (
+      isOutsideAgendaRow(preservedRow)
+      || assignedRows.length >= Math.max(0, target)
+    ) {
+      outsideRows.push({ ...preservedRow, outsideAgenda: true });
+    } else {
+      assignedRows.push({ ...preservedRow, outsideAgenda: false });
+    }
   }
 
-  const maxRows = Math.max(Math.max(0, target), merged.length);
   for (const row of incomingRows) {
     const code = normalizedClientCode(row);
+    if (!code || seenCodes.has(code)) continue;
     if (
-      !code
-      || seenCodes.has(code)
-      || (
-        merged.length >= maxRows
-        && row.classification === 'unmanaged'
-      )
-    ) continue;
-    if (
-      row.daysArrears === 0
-      && row.classification === 'unmanaged'
+      row.classification === 'unmanaged'
+      && !(Number(row.daysArrears) > 0)
       && !isScheduledFollowUp(row)
     ) continue;
     seenCodes.add(code);
-    merged.push({ ...row, turnNumber: merged.length + 1 });
+    const outsideAgenda = isOutsideAgendaRow(row)
+      || assignedRows.length >= Math.max(0, target);
+    if (outsideAgenda && row.classification === 'unmanaged') continue;
+    if (outsideAgenda) outsideRows.push({ ...row, outsideAgenda: true });
+    else assignedRows.push({ ...row, outsideAgenda: false });
   }
 
-  return merged;
+  return [...assignedRows, ...outsideRows].map((row, index) => ({
+    ...row,
+    turnNumber: index + 1,
+  }));
 }
 
 export interface DailyReportMetadata {

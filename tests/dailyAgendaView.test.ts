@@ -99,6 +99,35 @@ test('keeps managed rows in their assigned order within the 40-call day', () => 
   assert.equal(displayed[0].client.scheduledDay, 4);
 });
 
+test('out-of-agenda managements remain visible without counting toward the 40 assignments', () => {
+  const assignedClients = Array.from({ length: 40 }, (_, index) => makeClient(`CL${index + 1}`));
+  const currentClient = { ...makeClient('CURRENT'), daysArrears: 0 };
+  const records = [
+    makeRecord('CL1', '2026-11-04T14:00:00.000Z'),
+    makeRecord('CURRENT', '2026-11-04T14:15:00.000Z'),
+  ];
+  const displayed = buildDailyAgendaDisplaySlots(
+    assignedClients.map((client, index) => makeSlot(client, index + 1)),
+    records,
+    [...assignedClients, currentClient],
+    4,
+  );
+  const outside = displayed.find((slot) => slot.client.code === 'CURRENT');
+
+  assert.equal(displayed.length, 41);
+  assert.equal(outside?.outsideAgenda, true);
+  assert.deepEqual(getDailyAgendaDisplayCounts(displayed), {
+    managedCount: 1,
+    pendingCount: 39,
+  });
+  assert.deepEqual(getDailyAgendaManagementBreakdown(displayed), {
+    assigned: 40,
+    valid: 0,
+    notValid: 1,
+    notManaged: 39,
+  });
+});
+
 test('keeps the assigned list and turn order when an unconfirmed save is absent from the ledger', () => {
   const clients = [makeClient('ORIGINAL-A'), makeClient('ORIGINAL-B'), makeClient('NEW-CANDIDATE')];
   const rows = clients.slice(0, 2).map((client, index) => ({
@@ -122,6 +151,61 @@ test('keeps the assigned list and turn order when an unconfirmed save is absent 
 
   assert.deepEqual(displayed.map((slot) => slot.client.code), ['ORIGINAL-A', 'ORIGINAL-B']);
   assert.ok(displayed.every((slot) => !slot.management));
+});
+
+test('removes managed current clients from restored assignments but keeps them available as outside work', () => {
+  const eligibleClients = Array.from({ length: 40 }, (_, index) => ({
+    ...makeClient(`MORA${String(index + 1).padStart(2, '0')}`),
+    daysArrears: index + 1,
+  }));
+  const currentClient = { ...makeClient('CURRENT'), daysArrears: 0 };
+  const rows = [
+    {
+      turnNumber: 1,
+      clientCode: currentClient.code,
+      clientName: currentClient.name,
+      classification: 'valid' as const,
+      managementType: 'Promesa de Pago',
+      channel: 'WhatsApp',
+      promiseDate: '',
+      amount: null,
+      daysArrears: 0,
+      comment: '',
+      balance: currentClient.totalDebt,
+    },
+    ...eligibleClients.slice(0, 39).map((client, index) => ({
+      turnNumber: index + 2,
+      clientCode: client.code,
+      clientName: client.name,
+      classification: 'unmanaged' as const,
+      managementType: '',
+      channel: '',
+      promiseDate: '',
+      amount: null,
+      daysArrears: client.daysArrears,
+      comment: '',
+      balance: client.totalDebt,
+    })),
+  ];
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    rows,
+    eligibleClients.map((client, index) => makeSlot(client, index + 1)),
+    [...eligibleClients, currentClient],
+    4,
+    'SV',
+    { target: 40, repairCurrentDay: true },
+  );
+  const displayed = buildDailyAgendaDisplaySlots(
+    restored,
+    [makeRecord('CURRENT', '2026-11-04T14:15:00.000Z')],
+    [...eligibleClients, currentClient],
+    4,
+  );
+
+  assert.equal(restored.length, 40);
+  assert.ok(restored.every((slot) => slot.client.daysArrears > 0));
+  assert.equal(displayed.find((slot) => slot.client.code === 'CURRENT')?.outsideAgenda, true);
+  assert.equal(getDailyAgendaManagementBreakdown(displayed).assigned, 40);
 });
 
 test('repairs today to 40 overdue clients and leaves a saved past day unchanged', () => {
@@ -179,8 +263,8 @@ test('repairs today to 40 overdue clients and leaves a saved past day unchanged'
     4,
     'SV',
   );
-  assert.equal(historical.length, 39);
-  assert.equal(historical[0].client.code, 'CURRENT');
+  assert.equal(historical.length, 38);
+  assert.equal(historical[0].client.code, 'MORA01');
 });
 
 test('keeps a PBX management on its saved day and schedules its reschedule separately', () => {
@@ -251,7 +335,7 @@ test('shows 22 completed records plus 18 pending clients as one 40-client day', 
   assert.equal(new Set(displayed.map((slot) => slot.client.code)).size, 40);
 });
 
-test('calendar counts managed rows instead of labeling all assigned slots as pending', () => {
+test('calendar counts managed assignments separately from managed work outside the agenda', () => {
   const allClients = Array.from({ length: 40 }, (_, index) => makeClient(`CL${index + 1}`));
   const completedRecords = allClients.map((client, index) =>
     makeRecord(client.code, `2026-11-06T08:${String(index).padStart(2, '0')}:00Z`, {
@@ -268,9 +352,10 @@ test('calendar counts managed rows instead of labeling all assigned slots as pen
 
   assert.equal(displayed.length, 40);
   assert.deepEqual(getDailyAgendaDisplayCounts(displayed), {
-    managedCount: 40,
+    managedCount: 17,
     pendingCount: 0,
   });
+  assert.equal(getDailyAgendaManagementBreakdown(displayed).assigned, 17);
 });
 
 test('deduplicates completed clients by using their latest record and never duplicates pending rows', () => {

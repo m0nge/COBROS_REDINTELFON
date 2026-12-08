@@ -519,8 +519,6 @@ export interface DailyAgendaPriorityPlanOptions {
   dateKey: string;
   explicitDateByCode: Map<string, string>;
   overdueUnpaidPromiseCodes: Set<string>;
-  noSuccessfulContactCodes?: Set<string>;
-  noPromiseFollowUpCodes?: Set<string>;
   unavailableCodes: Set<string>;
   protectStartedDay?: boolean;
 }
@@ -639,27 +637,10 @@ export function buildDailyAgendaPriorityPlan(
     dateKey: options.dateKey,
     explicitDateByCode: explicitDates,
     overdueUnpaidPromiseCodes: overdueCodes,
-    noSuccessfulContactCodes: options.noSuccessfulContactCodes,
-    noPromiseFollowUpCodes: options.noPromiseFollowUpCodes,
     completedCodes: new Set<string>(),
     unavailableCodes: options.unavailableCodes,
   });
   const activeOverdueCodes = activeCodes.filter((code) => overdueCodes.has(code));
-  const noContactCodes = new Set(
-    [...(options.noSuccessfulContactCodes || new Set<string>())].map(normalizeCode),
-  );
-  const noPromiseFollowUpCodes = new Set(
-    [...(options.noPromiseFollowUpCodes || new Set<string>())].map(normalizeCode),
-  );
-  const activeNoContactCodes = activeCodes.filter((code) =>
-    !overdueCodes.has(code)
-    && !explicitDates.has(code)
-    && (noContactCodes.has(code) || noPromiseFollowUpCodes.has(code)),
-  );
-  activeNoContactCodes.forEach((code) => labelsByCode.set(
-    code,
-    noContactCodes.has(code) ? 'Seguimiento sin contacto' : 'Seguimiento sin promesa',
-  ));
   const activeRescheduledCodes = activeCodes.filter((code) =>
     !overdueCodes.has(code)
     && Boolean(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
@@ -669,7 +650,6 @@ export function buildDailyAgendaPriorityPlan(
     ...activeOverdueCodes,
     ...completedRescheduledCodes,
     ...activeRescheduledCodes,
-    ...activeNoContactCodes,
   ])];
 
   return { codes, labelsByCode, overdueCodes };
