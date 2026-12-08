@@ -208,6 +208,7 @@ export function restoreDailyAgendaSlotsFromSnapshot(
   const orderedRows = rows.slice().sort((left, right) => left.turnNumber - right.turnNumber);
 
   for (const row of orderedRows) {
+    if (options.target !== undefined && restored.length >= options.target) break;
     const code = normalizeCode(row.clientCode);
     if (!code || seenCodes.has(code)) continue;
     if (row.outsideAgenda === true) continue;

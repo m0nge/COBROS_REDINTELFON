@@ -676,7 +676,7 @@ export function preserveCompletedDailySlots<T extends { client: DailyAgendaCandi
 
   return slots.filter((slot) => {
     const code = String(slot.client.code || '').trim().toUpperCase();
-    if (!code || seenCodes.has(code)) return false;
+    if (!code || seenCodes.has(code) || seenCodes.size >= options.target) return false;
     const completedToday = completedCodes.has(code);
     if (
       !completedToday

@@ -114,6 +114,7 @@ async function loadManagedSummaries(
   month: string,
   assignedCodes: Set<string>,
   agentId: string,
+  includeAssignedClientHistory = false,
 ): Promise<{
   summaries: Array<Record<string, unknown>>;
   clientRows: Array<{ id: string; codigo: string; nombre?: string }>;
@@ -158,24 +159,58 @@ async function loadManagedSummaries(
   const monthStartUtc = new Date(`${month}-01T00:00:00-06:00`).toISOString();
   const nextMonthStartUtc = new Date(`${nextMonth}T00:00:00-06:00`).toISOString();
 
-  for (let offset = 0; ; offset += 1000) {
-    const params = new URLSearchParams({
-      select: 'id,cliente_id,agente_id,tipo_gestion,contacto_exitoso,acuerdo,duracion_llamada_segundos,fecha_limite_pago,monto_comprometido,observaciones,validacion_exitosa,created_at,valores_dinamicos',
-      agente_id: `eq.${agentId}`,
-      validacion_exitosa: 'eq.true',
-      order: 'created_at.desc,id.desc',
-      limit: '1000',
-      offset: String(offset),
+  const managementRowIds = new Set<string>();
+  const addManagementRows = (rows: Record<string, unknown>[]) => {
+    rows.forEach((row) => {
+      const id = String(row.id || '');
+      if (!id || managementRowIds.has(id)) return;
+      managementRowIds.add(id);
+      managedRows.push(row);
     });
+  };
+  const addManagementDateFilters = (params: URLSearchParams) => {
     params.set(
       'or',
       `(valores_dinamicos->>periodMonth.eq.${month},and(valores_dinamicos->>scheduledForDate.gte.${month}-01,valores_dinamicos->>scheduledForDate.lt.${nextMonth}),and(created_at.gte.${monthStartUtc},created_at.lt.${nextMonthStartUtc}),and(valores_dinamicos->>estado.eq.Reprogramado,valores_dinamicos->>rescheduleDate.gte.${month}-01,valores_dinamicos->>rescheduleDate.lt.${nextMonth}),and(valores_dinamicos->>paymentOutcome.eq.payment_received,valores_dinamicos->>periodMonth.eq.${previousMonth}))`,
     );
+  };
+  const managementFields = 'id,cliente_id,agente_id,tipo_gestion,contacto_exitoso,acuerdo,duracion_llamada_segundos,fecha_limite_pago,monto_comprometido,observaciones,validacion_exitosa,created_at,valores_dinamicos';
+
+  for (let offset = 0; ; offset += 1000) {
+    const params = new URLSearchParams({
+      select: managementFields,
+      agente_id: `eq.${agentId}`,
+      order: 'created_at.desc,id.desc',
+      limit: '1000',
+      offset: String(offset),
+    });
+    addManagementDateFilters(params);
 
     const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
     if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
-    managedRows.push(...body);
+    addManagementRows(body);
     if (body.length < 1000) break;
+  }
+
+  if (includeAssignedClientHistory) {
+    for (let index = 0; index < assignedClientIds.length; index += 100) {
+      const ids = assignedClientIds.slice(index, index + 100);
+      for (let offset = 0; ; offset += 1000) {
+        const params = new URLSearchParams({
+          select: managementFields,
+          cliente_id: `in.(${ids.join(',')})`,
+          order: 'created_at.desc,id.desc',
+          limit: '1000',
+          offset: String(offset),
+        });
+        addManagementDateFilters(params);
+
+        const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
+        if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
+        addManagementRows(body);
+        if (body.length < 1000) break;
+      }
+    }
   }
 
   const historicalClientIds = [...new Set(
@@ -570,6 +605,7 @@ export default async function handler(req: any, res: any) {
           month,
           assignedCodesForStates,
           managedAgentId,
+          context.agent.rol !== 'admin' && !inspectedAgentId,
         );
         managed = managedResult.summaries;
         managedClientRows = managedResult.clientRows;

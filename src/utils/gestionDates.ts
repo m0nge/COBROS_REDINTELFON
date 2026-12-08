@@ -99,6 +99,10 @@ export function getManagementScheduledDateKey(
   return getRecordDateKey(record);
 }
 
+export function isPersistedManagement(record: Pick<GestionAuditRecord, 'id'>): boolean {
+  return Boolean(String(record.id || '').trim());
+}
+
 export function isCountableManagement(record: GestionAuditRecord): boolean {
   if (record.aiVerdict === 'Inválida') return false;
   if (record.aiVerdict === 'Válida') return true;

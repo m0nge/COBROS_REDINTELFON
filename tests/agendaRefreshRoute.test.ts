@@ -46,6 +46,12 @@ test('refreshes stale assigned SAN snapshots before calculating agenda eligibili
   const staleAt = '2026-11-17T10:00:00.000Z';
   const recentAttemptAt = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
   const code = 'CL000001';
+  const managementDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
   const client = {
     id: 'client-1',
     codigo: code,
@@ -55,6 +61,23 @@ test('refreshes stale assigned SAN snapshots before calculating agenda eligibili
     total_deuda: 0,
     rango_mora: '0-30',
     updated_at: staleAt,
+  };
+  const savedManagementFromPriorAssignment = {
+    id: 'management-from-prior-assignment',
+    cliente_id: 'client-1',
+    agente_id: 'agent-previous',
+    tipo_gestion: 'WhatsApp',
+    contacto_exitoso: 'No',
+    acuerdo: 'Sin Acuerdo',
+    observaciones: 'Mensaje enviado; sin respuesta.',
+    validacion_exitosa: false,
+    created_at: now.toISOString(),
+    valores_dinamicos: {
+      estado: 'Reprogramado',
+      scheduledForDate: managementDate,
+      periodMonth: month,
+      rescheduleDate: managementDate,
+    },
   };
   const rows = new Map<string, Record<string, any>>([
     [`SV:${code}:${month}`, {
@@ -162,7 +185,13 @@ test('refreshes stale assigned SAN snapshots before calculating agenda eligibili
       }
       return json(selected);
     }
-    if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) return json([]);
+    if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      if (url.searchParams.has('agente_id')) return json([]);
+      if (url.searchParams.has('cliente_id') && !url.searchParams.has('valores_dinamicos->>periodMonth')) {
+        return json([savedManagementFromPriorAssignment]);
+      }
+      return json([]);
+    }
     if (url.hostname === 'san.red.com.sv') return json(invoices);
     throw new Error(`Unexpected test request: ${method} ${url.pathname}`);
   }) as typeof fetch;
@@ -181,6 +210,9 @@ test('refreshes stale assigned SAN snapshots before calculating agenda eligibili
     assert.equal(response.payload?.agendaEligibilityStats.assignedClientCount, 1);
     assert.equal(response.payload?.agendaEligibilityStats.priorInvoiceClientCount, 1);
     assert.equal(response.payload?.agendaEligibilityStats.eligibleClientCount, 1);
+    assert.equal(response.payload?.managed?.[0]?.id, 'management-from-prior-assignment');
+    assert.equal(response.payload?.managed?.[0]?.agentId, 'agent-previous');
+    assert.equal(response.payload?.managed?.[0]?.aiVerdict, 'Inválida');
     assert.deepEqual(response.payload?.agendaRefreshSummary, {
       attempted: 1,
       checked: 1,
