@@ -5,6 +5,7 @@ import type { ScheduledCallSlot } from '../src/utils/moraLogic.ts';
 import { isPersistedManagement } from '../src/utils/gestionDates.ts';
 import {
   buildDailyAgendaDisplaySlots,
+  getPersistedManagementsForDate,
   getDailyAgendaDisplayCounts,
   getDailyAgendaManagementBreakdown,
   getManagementCompliancePercent,
@@ -98,6 +99,66 @@ test('keeps managed rows in their assigned order within the 40-call day', () => 
   assert.equal(displayed[0].turnNumber, 1);
   assert.equal(displayed[1].turnNumber, 2);
   assert.equal(displayed[0].client.scheduledDay, 4);
+});
+
+test('matches saved managements to the day they were recorded, not a later reschedule date', () => {
+  const assignedClients = Array.from({ length: 40 }, (_, index) => makeClient(`CL${index + 1}`));
+  const completedRecords = [1, 2, 3, 4].map((index) =>
+    makeRecord(`CL${index}`, `2026-12-07T22:${String(39 + index).padStart(2, '0')}:33.619Z`, {
+      scheduledForDate: '2026-12-08',
+      dynamicValues: { estado: 'Reprogramado', rescheduleDate: '2026-12-08' },
+    })
+  );
+
+  const todaysRecords = getPersistedManagementsForDate(
+    completedRecords,
+    '2026-12-07',
+  );
+  const displayed = buildDailyAgendaDisplaySlots(
+    assignedClients.map((client, index) => makeSlot(client, index + 1)),
+    todaysRecords,
+    assignedClients,
+    7,
+  );
+
+  assert.equal(todaysRecords.length, 4);
+  assert.equal(displayed.filter((slot) => slot.management).length, 4);
+  assert.deepEqual(getDailyAgendaManagementBreakdown(displayed), {
+    assigned: 40,
+    valid: 0,
+    notValid: 4,
+    notManaged: 36,
+  });
+});
+
+test('uses the saved daily assignment snapshot for the selected calendar count', () => {
+  const clients = Array.from({ length: 40 }, (_, index) => ({
+    ...makeClient(`CL${index + 1}`),
+    daysArrears: index + 1,
+  }));
+  const rows = clients.map((client, index) => ({
+    turnNumber: index + 1,
+    clientCode: client.code,
+    clientName: client.name,
+    classification: 'unmanaged' as const,
+    managementType: '',
+    channel: '',
+    promiseDate: '',
+    amount: null,
+    daysArrears: client.daysArrears,
+    comment: '',
+    balance: client.totalDebt,
+  }));
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    rows,
+    clients.slice(0, 12).map((client, index) => makeSlot(client, index + 1)),
+    clients,
+    7,
+    'SV',
+    { target: 40 },
+  );
+
+  assert.equal(restored.length, 40);
 });
 
 test('out-of-agenda managements remain visible without counting toward the 40 assignments', () => {

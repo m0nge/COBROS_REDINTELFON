@@ -4,13 +4,26 @@ import {
   calculateMoraRange,
   type ScheduledCallSlot,
 } from './moraLogic';
-import { isComplianceEligibleManagement } from './gestionDates';
+import {
+  getManagementActivityDateKey,
+  isComplianceEligibleManagement,
+  isPersistedManagement,
+} from './gestionDates';
 import { telegestionOutcome } from '../../shared/telegestion';
 import type { DailyReportRow } from '../../shared/dailyManagementReport';
 
 export interface DailyAgendaDisplaySlot extends ScheduledCallSlot {
   management?: GestionAuditRecord;
   outsideAgenda?: boolean;
+}
+
+export function getPersistedManagementsForDate(
+  records: GestionAuditRecord[],
+  dateKey: string,
+): GestionAuditRecord[] {
+  return records.filter((record) =>
+    isPersistedManagement(record) && getManagementActivityDateKey(record) === dateKey
+  );
 }
 
 export function getDailyAgendaDisplayCounts(slots: DailyAgendaDisplaySlot[]) {

@@ -28,6 +28,7 @@ import {
 } from '../utils/dailyAgenda';
 import {
   buildDailyAgendaDisplaySlots,
+  getPersistedManagementsForDate,
   getDailyAgendaManagementBreakdown,
   getManagementCompliancePercent,
   isDailyManagementValid,
@@ -54,6 +55,7 @@ import {
   getElSalvadorDateKey,
   getElSalvadorDateParts,
   getManagementScheduledDateKey,
+  getManagementActivityDateKey,
   getRecordDateKey,
   isCountableManagement,
   isComplianceEligibleManagement,
@@ -736,9 +738,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const latestManagementByClient = new Map<string, GestionAuditRecord>();
   const managementByClientDate = new Map<string, GestionAuditRecord>();
   agentAuditRecords.forEach((record) => {
-    const scheduledDate = getManagementScheduledDateKey(record);
-    if (!scheduledDate) return;
-    const key = `${record.country}:${record.clientCode.trim().toUpperCase()}:${scheduledDate}`;
+    const activityDate = getManagementActivityDateKey(record);
+    if (!activityDate) return;
+    const key = `${record.country}:${record.clientCode.trim().toUpperCase()}:${activityDate}`;
     const existing = managementByClientDate.get(key);
     const recordTimestamp = Date.parse(record.timestamp || '') || 0;
     const existingTimestamp = Date.parse(existing?.timestamp || '') || 0;
@@ -1386,12 +1388,27 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const dt = new Date(Date.UTC(selectedYear, selectedMonth - 1, d, 12));
       const wDayName = weekdays[dt.getUTCDay()];
       const dateKey = toDateKey(selectedYear, selectedMonth, d);
-      const dayRecords = agentAuditRecords.filter((record) =>
-        isPersistedManagement(record) && getManagementScheduledDateKey(record) === dateKey
-      );
+      const dayRecords = getPersistedManagementsForDate(agentAuditRecords, dateKey);
       const plannedSlots = workloadSchedule[d] || [];
+      const savedRows = dailyAgendaSnapshot.agentId === agent.id
+        && dailyAgendaSnapshot.dateKey === dateKey
+        ? dailyAgendaSnapshot.rows
+        : [];
+      const daySlots = savedRows.length > 0
+        ? restoreDailyAgendaSlotsFromSnapshot(
+          savedRows,
+          plannedSlots,
+          clients.filter((client) => client.country === currentCountry),
+          d,
+          currentCountry,
+          {
+            target: dailyQuota,
+            repairCurrentDay: dateKey === todayKey,
+          },
+        )
+        : plannedSlots;
       const displayedSlots = buildDailyAgendaDisplaySlots(
-        plannedSlots,
+        daySlots,
         dayRecords,
         clients.filter((client) => client.country === currentCountry),
         d,
@@ -1399,7 +1416,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const breakdown = getDailyAgendaManagementBreakdown(displayedSlots);
       const managedCount = breakdown.valid + breakdown.notValid;
       const pendingCount = breakdown.notManaged;
-      const dayClients = plannedSlots.map((s) => s.client);
+      const dayClients = daySlots.map((s) => s.client);
       const totalDebt = dayClients.filter((c) => c.debtVerified !== false).reduce((sum, c) => sum + (c.totalDebt || 0), 0);
       const resolvedDebt = dayClients
         .filter((c) => c.state === 'Resuelto' && c.debtVerified !== false)
@@ -1426,12 +1443,24 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         assignedCount: breakdown.assigned,
         validCount: breakdown.valid,
         notValidCount: breakdown.notValid,
-        followUpCount: plannedSlots.filter((slot) => slot.callRound >= 2).length,
+        followUpCount: daySlots.filter((slot) => slot.callRound >= 2).length,
       });
     }
 
     return days;
-  }, [workloadSchedule, selectedYear, selectedMonth, daysInMonth, agentAuditRecords, clients, currentCountry]);
+  }, [
+    workloadSchedule,
+    selectedYear,
+    selectedMonth,
+    daysInMonth,
+    agentAuditRecords,
+    clients,
+    currentCountry,
+    dailyAgendaSnapshot,
+    agent.id,
+    dailyQuota,
+    todayKey,
+  ]);
 
   const selectedDistributionIndex = daysDistribution.findIndex((day) => day.dayNumber === selectedDayOfMonth);
   const previousBusinessDay = daysDistribution[selectedDistributionIndex - 1];
@@ -1439,9 +1468,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const activeDayPlan = daysDistribution.find((day) => day.dayNumber === selectedDayOfMonth);
   const getComplianceDate = (record: GestionAuditRecord) => getManagementScheduledDateKey(record);
   const selectedDayManagedRecords = useMemo(
-    () => agentAuditRecords.filter((record) =>
-      isPersistedManagement(record) && getComplianceDate(record) === selectedDayKey
-    ),
+    () => getPersistedManagementsForDate(agentAuditRecords, selectedDayKey),
     [agentAuditRecords, selectedDayKey],
   );
   const selectedDayCompletionRecords = useMemo(
