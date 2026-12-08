@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Client, GestionAuditRecord } from '../src/types.ts';
 import type { ScheduledCallSlot } from '../src/utils/moraLogic.ts';
+import { isPersistedManagement } from '../src/utils/gestionDates.ts';
 import {
   buildDailyAgendaDisplaySlots,
   getDailyAgendaDisplayCounts,
@@ -267,6 +268,37 @@ test('repairs today to 40 overdue clients and leaves a saved past day unchanged'
   assert.equal(historical[0].client.code, 'MORA01');
 });
 
+test('caps a previously saved historical agenda snapshot at the 40-client quota', () => {
+  const clients = Array.from({ length: 44 }, (_, index) =>
+    makeClient(`CL${String(index + 1).padStart(6, '0')}`),
+  );
+  const rows = clients.map((client, index) => ({
+    turnNumber: index + 1,
+    clientCode: client.code,
+    clientName: client.name,
+    classification: 'unmanaged' as const,
+    managementType: '',
+    channel: '',
+    promiseDate: '',
+    amount: null,
+    daysArrears: client.daysArrears,
+    comment: '',
+    balance: client.totalDebt,
+  }));
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    rows,
+    clients.slice(0, 40).map((client, index) => makeSlot(client, index + 1)),
+    clients,
+    7,
+    'SV',
+    { target: 40, repairCurrentDay: false },
+  );
+
+  assert.equal(restored.length, 40);
+  assert.equal(new Set(restored.map((slot) => slot.client.code)).size, 40);
+  assert.equal(restored[39].client.code, 'CL000040');
+});
+
 test('keeps a PBX management on its saved day and schedules its reschedule separately', () => {
   const client = makeClient('CL1');
   const record = makeRecord('CL1', '2026-11-04T16:00:00.000Z', {
@@ -370,6 +402,27 @@ test('deduplicates completed clients by using their latest record and never dupl
 
   assert.equal(displayed.length, 1);
   assert.equal(displayed[0].management?.observations, 'Registro final');
+});
+
+test('a persisted but compliance-invalid management is still a completed daily slot', () => {
+  const record = makeRecord('CL1', '2026-11-04T14:00:00.000Z', {
+    aiVerdict: 'Inválida',
+  });
+
+  assert.equal(isPersistedManagement(record), true);
+  const displayed = buildDailyAgendaDisplaySlots(
+    [makeSlot(makeClient('CL1'), 1)],
+    [record],
+    [makeClient('CL1')],
+    4,
+  );
+  assert.equal(displayed[0].management?.id, record.id);
+  assert.deepEqual(getDailyAgendaManagementBreakdown(displayed), {
+    assigned: 1,
+    valid: 0,
+    notValid: 1,
+    notManaged: 0,
+  });
 });
 
 test('does not move a client to the front after its assigned turn is completed', () => {

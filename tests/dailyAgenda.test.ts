@@ -602,6 +602,22 @@ test('22 completed calls leave 18 pending slots to keep the day at 40 total', ()
   assert.equal(new Set(finalCodes).size, 40);
 });
 
+test('never exceeds 40 assigned slots when completed records exceed the quota', () => {
+  const completed = clients(44);
+  const completedCodes = new Set(completed.map((client) => client.code));
+  const plannedSlots = completed.map((client) => ({ client }));
+  const kept = preserveCompletedDailySlots(plannedSlots, {
+    target: 40,
+    dateKey: '2026-11-19',
+    completedCodes,
+    resolvedCodes: new Set(),
+    completedDailySlotKeys: new Set(),
+  });
+
+  assert.equal(kept.length, 40);
+  assert.equal(new Set(kept.map((slot) => slot.client.code)).size, 40);
+});
+
 test('does not pull a client forward from an explicit reschedule date', () => {
   const portfolio = clients(60);
   const explicitDateByCode = new Map([[portfolio[0].code, '2026-11-05']]);

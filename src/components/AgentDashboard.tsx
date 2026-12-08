@@ -57,6 +57,7 @@ import {
   getRecordDateKey,
   isCountableManagement,
   isComplianceEligibleManagement,
+  isPersistedManagement,
   getWeekStartDateKey,
   shiftDateKey,
   toDateKey,
@@ -771,7 +772,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const completedDailySlotKeys = useMemo(() => {
     const keys = new Set<string>();
     agentAuditRecords.forEach((record) => {
-      if (!isCountableManagement(record)) return;
+      if (!isPersistedManagement(record)) return;
       const assignedDate = getManagementScheduledDateKey(record);
       if (!assignedDate || assignedDate.slice(0, 7) !== selectedMonthKey) return;
       keys.add(`${assignedDate}:${record.clientCode.trim().toUpperCase()}`);
@@ -1050,7 +1051,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     });
     const completedCodesByDate = new Map<string, Set<string>>();
     agentAuditRecords.forEach((record) => {
-      if (!isCountableManagement(record)) return;
+      if (!isPersistedManagement(record)) return;
       const dateKey = getManagementScheduledDateKey(record);
       if (!dateKey || dateKey.slice(0, 7) !== selectedMonthKey) return;
       const codes = completedCodesByDate.get(dateKey) || new Set<string>();
@@ -1087,7 +1088,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     });
     const managementDatesByCode = new Map<string, string[]>();
     agentAuditRecords.forEach((record) => {
-      if (!isCountableManagement(record)) return;
+      if (!isPersistedManagement(record)) return;
       const managementDate = getManagementScheduledDateKey(record);
       if (!managementDate || managementDate.slice(0, 7) !== selectedMonthKey) return;
       const code = record.clientCode.trim().toUpperCase();
@@ -1171,7 +1172,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         )
         : recordedCompletedCodes;
       const pendingTarget = isCurrentOrFutureMonth
-        ? Math.max(dailyTarget, completedCodes.size)
+        ? dailyTarget
         : (schedule[day] || []).length;
       const protectedDay = day < protectedThroughDay;
       const promiseUnavailableCodes = buildPromiseUnavailableCodes(agendaManagementRecords, dateKey);
@@ -1386,7 +1387,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const wDayName = weekdays[dt.getUTCDay()];
       const dateKey = toDateKey(selectedYear, selectedMonth, d);
       const dayRecords = agentAuditRecords.filter((record) =>
-        isCountableManagement(record) && getManagementScheduledDateKey(record) === dateKey
+        isPersistedManagement(record) && getManagementScheduledDateKey(record) === dateKey
       );
       const plannedSlots = workloadSchedule[d] || [];
       const displayedSlots = buildDailyAgendaDisplaySlots(
@@ -1439,7 +1440,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const getComplianceDate = (record: GestionAuditRecord) => getManagementScheduledDateKey(record);
   const selectedDayManagedRecords = useMemo(
     () => agentAuditRecords.filter((record) =>
-      isCountableManagement(record) && getComplianceDate(record) === selectedDayKey
+      isPersistedManagement(record) && getComplianceDate(record) === selectedDayKey
     ),
     [agentAuditRecords, selectedDayKey],
   );
