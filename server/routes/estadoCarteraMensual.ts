@@ -119,7 +119,7 @@ async function loadManagedSummaries(
   clientRows: Array<{ id: string; codigo: string; nombre?: string }>;
   previousMonthPaidCodes: string[];
 }> {
-  if (!month || assignedCodes.size === 0) {
+  if (!month) {
     return { summaries: [], clientRows: [], previousMonthPaidCodes: [] };
   }
   const codes = [...assignedCodes];
@@ -136,14 +136,13 @@ async function loadManagedSummaries(
     clientRows.push(...body);
   }
 
-  const codeById = new Map(clientRows.map((row) => [String(row.id), String(row.codigo).trim().toUpperCase()]));
-  const nameById = new Map(clientRows.map((row) => [String(row.id), String(row.nombre || '').trim()]));
-  const clientIds = [...codeById.keys()];
-  if (clientIds.length === 0) {
-    return { summaries: [], clientRows, previousMonthPaidCodes: [] };
-  }
+  const assignedCodeById = new Map(
+    clientRows.map((row) => [String(row.id), String(row.codigo).trim().toUpperCase()]),
+  );
+  const assignedClientIds = [...assignedCodeById.keys()];
   const summaries: Array<Record<string, unknown>> = [];
   const previousMonthPaidCodes = new Set<string>();
+  const managedRows: Array<Record<string, unknown>> = [];
   const nextMonth = (() => {
     const [year, monthNumber] = month.split('-').map(Number);
     const nextYear = monthNumber === 12 ? year + 1 : year;
@@ -159,104 +158,131 @@ async function loadManagedSummaries(
   const monthStartUtc = new Date(`${month}-01T00:00:00-06:00`).toISOString();
   const nextMonthStartUtc = new Date(`${nextMonth}T00:00:00-06:00`).toISOString();
 
-  for (let index = 0; index < clientIds.length; index += 100) {
-    const ids = clientIds.slice(index, index + 100);
-    for (let offset = 0; ; offset += 1000) {
-      const params = new URLSearchParams({
-        select: 'id,cliente_id,agente_id,tipo_gestion,contacto_exitoso,acuerdo,duracion_llamada_segundos,fecha_limite_pago,monto_comprometido,observaciones,validacion_exitosa,created_at,valores_dinamicos',
-        cliente_id: `in.(${ids.join(',')})`,
-        agente_id: `eq.${agentId}`,
-        validacion_exitosa: 'eq.true',
-        order: 'created_at.desc,id.desc',
-        limit: '1000',
-        offset: String(offset),
-      });
-      params.set(
-        'or',
-        `(valores_dinamicos->>periodMonth.eq.${month},and(valores_dinamicos->>scheduledForDate.gte.${month}-01,valores_dinamicos->>scheduledForDate.lt.${nextMonth}),and(created_at.gte.${monthStartUtc},created_at.lt.${nextMonthStartUtc}),and(valores_dinamicos->>estado.eq.Reprogramado,valores_dinamicos->>rescheduleDate.gte.${month}-01,valores_dinamicos->>rescheduleDate.lt.${nextMonth}),and(valores_dinamicos->>paymentOutcome.eq.payment_received,valores_dinamicos->>periodMonth.eq.${previousMonth}))`,
-      );
+  for (let offset = 0; ; offset += 1000) {
+    const params = new URLSearchParams({
+      select: 'id,cliente_id,agente_id,tipo_gestion,contacto_exitoso,acuerdo,duracion_llamada_segundos,fecha_limite_pago,monto_comprometido,observaciones,validacion_exitosa,created_at,valores_dinamicos',
+      agente_id: `eq.${agentId}`,
+      validacion_exitosa: 'eq.true',
+      order: 'created_at.desc,id.desc',
+      limit: '1000',
+      offset: String(offset),
+    });
+    params.set(
+      'or',
+      `(valores_dinamicos->>periodMonth.eq.${month},and(valores_dinamicos->>scheduledForDate.gte.${month}-01,valores_dinamicos->>scheduledForDate.lt.${nextMonth}),and(created_at.gte.${monthStartUtc},created_at.lt.${nextMonthStartUtc}),and(valores_dinamicos->>estado.eq.Reprogramado,valores_dinamicos->>rescheduleDate.gte.${month}-01,valores_dinamicos->>rescheduleDate.lt.${nextMonth}),and(valores_dinamicos->>paymentOutcome.eq.payment_received,valores_dinamicos->>periodMonth.eq.${previousMonth}))`,
+    );
 
-      const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
-      if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
-      for (const row of body) {
-        const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
-          ? row.valores_dinamicos as Record<string, unknown>
-          : {};
-        const agreement = String(row.acuerdo || '');
-        const status = String(values.estado || '');
-        const isPayment = values.paymentOutcome === 'payment_received'
-          && Boolean(values.paymentDate && values.paymentEvidencePath);
-        const isPromise = (agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas')
-          && Boolean(row.fecha_limite_pago);
-
-        const clientCode = codeById.get(String(row.cliente_id || ''));
-        if (!clientCode) continue;
-        // Older saved records may have scheduledForDate but no periodMonth.
-        // Use the scheduled date as the authoritative operational month, then
-        // fall back to periodMonth and finally the real creation date.
-        const scheduledForDate = String(values.scheduledForDate || '').slice(0, 10);
-        const recordMonth = scheduledForDate.slice(0, 7)
-          || String(values.periodMonth || '').slice(0, 7)
-          || elSalvadorDateKey(row.created_at).slice(0, 7);
-        const rescheduleDate = String(values.rescheduleDate || values.scheduledDate || '').slice(0, 10);
-        const rescheduledForSelectedMonth = status === 'Reprogramado'
-          && rescheduleDate.slice(0, 7) === month;
-        const paidInPreviousMonth = isPayment
-          && String(values.periodMonth || '').slice(0, 7) === previousMonth;
-        if (recordMonth !== month && !rescheduledForSelectedMonth && !paidInPreviousMonth) continue;
-        const createdAt = String(row.created_at || '');
-        const createdDate = new Date(createdAt);
-        const optionalNumber = (value: unknown): number | undefined => {
-          if (value === undefined || value === null || value === '') return undefined;
-          const number = Number(value);
-          return Number.isFinite(number) ? number : undefined;
-        };
-        const pbxCall = values.pbxCall && typeof values.pbxCall === 'object'
-          ? values.pbxCall as Record<string, unknown>
-          : {};
-        summaries.push({
-          id: String(row.id || ''),
-          clientCode,
-          clientName: nameById.get(String(row.cliente_id || '')) || clientCode,
-          country,
-          agreement,
-          outcome: isPayment ? 'payment_received' : isPromise ? 'promise' : 'contact',
-          status: status || (isPayment ? 'Resuelto' : 'Contactado'),
-          scheduledForDate: scheduledForDate || elSalvadorDateKey(row.created_at),
-          createdAt,
-          agentId: String(row.agente_id || ''),
-          time: Number.isNaN(createdDate.getTime())
-            ? ''
-            : new Intl.DateTimeFormat('es-SV', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                timeZone: 'America/El_Salvador',
-              }).format(createdDate),
-          channel: String(row.tipo_gestion || ''),
-          contactSuccess: String(row.contacto_exitoso || ''),
-          durationSeconds: optionalNumber(row.duracion_llamada_segundos)
-            ?? optionalNumber(pbxCall.durationSeconds),
-          committedAmount: optionalNumber(row.monto_comprometido),
-          deadlineDate: row.fecha_limite_pago ? String(row.fecha_limite_pago) : undefined,
-          promiseTime: String(values.promiseTime || '') || undefined,
-          contactName: String(values.contactName || '') || undefined,
-          contactPhone: String(values.contactPhone || '') || undefined,
-          contactEmail: String(values.contactEmail || '') || undefined,
-          observations: String(row.observaciones || ''),
-          aiVerdict: row.validacion_exitosa === true ? 'Válida' : 'Inválida',
-          aiScore: optionalNumber(values.aiScore),
-          totalDebt: optionalNumber(values.totalDebt),
-          callRoundLabel: String(values.callRoundLabel || ''),
-          dynamicValues: values,
-        });
-      }
-      if (body.length < 1000) break;
-    }
+    const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
+    if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
+    managedRows.push(...body);
+    if (body.length < 1000) break;
   }
 
-  for (let index = 0; index < clientIds.length; index += 100) {
-    const ids = clientIds.slice(index, index + 100);
+  const historicalClientIds = [...new Set(
+    managedRows
+      .map((row) => String(row.cliente_id || ''))
+      .filter((id) => Boolean(id) && !assignedCodeById.has(id)),
+  )];
+  const historicalClientRows: Array<{ id: string; codigo: string; nombre?: string }> = [];
+  for (let index = 0; index < historicalClientIds.length; index += 100) {
+    const params = new URLSearchParams({
+      select: 'id,codigo,nombre',
+      id: `in.(${historicalClientIds.slice(index, index + 100).join(',')})`,
+      pais: `eq.${country}`,
+      limit: '1000',
+    });
+    const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
+    if (!Array.isArray(body)) throw new Error('MANAGED_CLIENT_LOOKUP_FAILED');
+    historicalClientRows.push(...body);
+  }
+  const codeById = new Map([
+    ...assignedCodeById,
+    ...historicalClientRows.map((row) => [
+      String(row.id),
+      String(row.codigo).trim().toUpperCase(),
+    ] as const),
+  ]);
+  const nameById = new Map([
+    ...clientRows.map((row) => [String(row.id), String(row.nombre || '').trim()] as const),
+    ...historicalClientRows.map((row) => [String(row.id), String(row.nombre || '').trim()] as const),
+  ]);
+
+  for (const row of managedRows) {
+    const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
+      ? row.valores_dinamicos as Record<string, unknown>
+      : {};
+    const agreement = String(row.acuerdo || '');
+    const status = String(values.estado || '');
+    const isPayment = values.paymentOutcome === 'payment_received'
+      && Boolean(values.paymentDate && values.paymentEvidencePath);
+    const isPromise = (agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas')
+      && Boolean(row.fecha_limite_pago);
+
+    const clientCode = codeById.get(String(row.cliente_id || ''));
+    if (!clientCode) continue;
+    // Older saved records may have scheduledForDate but no periodMonth.
+    // Use the scheduled date as the authoritative operational month, then
+    // fall back to periodMonth and finally the real creation date.
+    const scheduledForDate = String(values.scheduledForDate || '').slice(0, 10);
+    const recordMonth = scheduledForDate.slice(0, 7)
+      || String(values.periodMonth || '').slice(0, 7)
+      || elSalvadorDateKey(row.created_at).slice(0, 7);
+    const rescheduleDate = String(values.rescheduleDate || values.scheduledDate || '').slice(0, 10);
+    const rescheduledForSelectedMonth = status === 'Reprogramado'
+      && rescheduleDate.slice(0, 7) === month;
+    const paidInPreviousMonth = isPayment
+      && String(values.periodMonth || '').slice(0, 7) === previousMonth;
+    if (recordMonth !== month && !rescheduledForSelectedMonth && !paidInPreviousMonth) continue;
+    const createdAt = String(row.created_at || '');
+    const createdDate = new Date(createdAt);
+    const optionalNumber = (value: unknown): number | undefined => {
+      if (value === undefined || value === null || value === '') return undefined;
+      const number = Number(value);
+      return Number.isFinite(number) ? number : undefined;
+    };
+    const pbxCall = values.pbxCall && typeof values.pbxCall === 'object'
+      ? values.pbxCall as Record<string, unknown>
+      : {};
+    summaries.push({
+      id: String(row.id || ''),
+      clientCode,
+      clientName: nameById.get(String(row.cliente_id || '')) || clientCode,
+      country,
+      agreement,
+      outcome: isPayment ? 'payment_received' : isPromise ? 'promise' : 'contact',
+      status: status || (isPayment ? 'Resuelto' : 'Contactado'),
+      scheduledForDate: scheduledForDate || elSalvadorDateKey(row.created_at),
+      createdAt,
+      agentId: String(row.agente_id || ''),
+      time: Number.isNaN(createdDate.getTime())
+        ? ''
+        : new Intl.DateTimeFormat('es-SV', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            timeZone: 'America/El_Salvador',
+          }).format(createdDate),
+      channel: String(row.tipo_gestion || ''),
+      contactSuccess: String(row.contacto_exitoso || ''),
+      durationSeconds: optionalNumber(row.duracion_llamada_segundos)
+        ?? optionalNumber(pbxCall.durationSeconds),
+      committedAmount: optionalNumber(row.monto_comprometido),
+      deadlineDate: row.fecha_limite_pago ? String(row.fecha_limite_pago) : undefined,
+      promiseTime: String(values.promiseTime || '') || undefined,
+      contactName: String(values.contactName || '') || undefined,
+      contactPhone: String(values.contactPhone || '') || undefined,
+      contactEmail: String(values.contactEmail || '') || undefined,
+      observations: String(row.observaciones || ''),
+      aiVerdict: row.validacion_exitosa === true ? 'Válida' : 'Inválida',
+      aiScore: optionalNumber(values.aiScore),
+      totalDebt: optionalNumber(values.totalDebt),
+      callRoundLabel: String(values.callRoundLabel || ''),
+      dynamicValues: values,
+    });
+  }
+
+  for (let index = 0; index < assignedClientIds.length; index += 100) {
+    const ids = assignedClientIds.slice(index, index + 100);
     for (let offset = 0; ; offset += 1000) {
       const params = new URLSearchParams({
         select: 'cliente_id,acuerdo,validacion_exitosa,valores_dinamicos',
