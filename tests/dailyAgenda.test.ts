@@ -360,7 +360,22 @@ test('daily priority puts overdue promises and due reschedules before uncontacte
   ), ['CL-OVERDUE', 'CL-RESCHEDULED', 'CL-NO-CONTACT']);
 });
 
-test('next business day follow-ups include prior no-promise management, not active promises or payments', () => {
+test('daily priority plan promotes overdue promises and due reprogramming only', () => {
+  const plan = buildDailyAgendaPriorityPlan(
+    ['CL-MORA', 'CL-RESCHEDULED', 'CL-OVERDUE', 'CL-NO-CONTACT'],
+    [],
+    {
+      dateKey: '2026-11-25',
+      explicitDateByCode: new Map([['CL-RESCHEDULED', '2026-11-24']]),
+      overdueUnpaidPromiseCodes: new Set(['CL-OVERDUE']),
+      unavailableCodes: new Set(),
+    },
+  );
+
+  assert.deepEqual(plan.codes, ['CL-OVERDUE', 'CL-RESCHEDULED']);
+});
+
+test('a no-promise attempt without a dated reprogramming does not jump ahead of mora', () => {
   const records = [
     {
       clientCode: 'CL-NO-PROMISE',
@@ -399,11 +414,10 @@ test('next business day follow-ups include prior no-promise management, not acti
     dateKey: '2026-11-23',
     explicitDateByCode: new Map(),
     overdueUnpaidPromiseCodes: new Set(),
-    noPromiseFollowUpCodes: dueFollowUps,
     unavailableCodes: new Set(),
   });
-  assert.deepEqual(plan.codes, ['CL-NO-PROMISE']);
-  assert.equal(plan.labelsByCode.get('CL-NO-PROMISE'), 'Seguimiento sin promesa');
+  assert.deepEqual(plan.codes, []);
+  assert.equal(plan.labelsByCode.has('CL-NO-PROMISE'), false);
 });
 
 function options(overrides: Partial<Parameters<typeof selectDailyAgendaRefillCandidates>[1]> = {}) {

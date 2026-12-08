@@ -64,6 +64,7 @@ export function buildDailyAgendaReportRows(
       'Código Cliente': slot.client.code,
       'Nombre Cliente': record?.clientName || slot.client.name,
       País: countryLabel,
+      'En agenda': slot.outsideAgenda ? 'No · fuera de agenda' : 'Sí',
       Estado: record ? 'Gestionado' : 'Pendiente',
       Clasificación: !record
         ? 'Sin gestión'

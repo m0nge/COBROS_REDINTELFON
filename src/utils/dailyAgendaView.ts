@@ -10,11 +10,13 @@ import type { DailyReportRow } from '../../shared/dailyManagementReport';
 
 export interface DailyAgendaDisplaySlot extends ScheduledCallSlot {
   management?: GestionAuditRecord;
+  outsideAgenda?: boolean;
 }
 
 export function getDailyAgendaDisplayCounts(slots: DailyAgendaDisplaySlot[]) {
   return slots.reduce(
     (counts, slot) => {
+      if (slot.outsideAgenda) return counts;
       if (slot.management) counts.managedCount += 1;
       else counts.pendingCount += 1;
       return counts;
@@ -45,6 +47,7 @@ export function isDailyManagementValid(record: GestionAuditRecord): boolean {
 export function getDailyAgendaManagementBreakdown(slots: DailyAgendaDisplaySlot[]) {
   return slots.reduce(
     (counts, slot) => {
+      if (slot.outsideAgenda) return counts;
       counts.assigned += 1;
       if (!slot.management) {
         counts.notManaged += 1;
@@ -151,7 +154,7 @@ export function buildDailyAgendaDisplaySlots(
     assignedCodes.add(key);
     const management = managedByCode.get(key);
     if (management) managedByCode.delete(key);
-    assignedSlots.push({ ...slot, management });
+    assignedSlots.push({ ...slot, management, outsideAgenda: false });
   }
 
   // A management that was made outside the generated plan is still visible,
@@ -173,6 +176,7 @@ export function buildDailyAgendaDisplaySlots(
         turnNumber: nextTurnNumber + index + 1,
         timeSlot: record.time || '',
         management: record,
+        outsideAgenda: true,
       };
     });
 
@@ -188,7 +192,6 @@ export function restoreDailyAgendaSlotsFromSnapshot(
   options: {
     target?: number;
     repairCurrentDay?: boolean;
-    protectedCodes?: Iterable<string>;
   } = {},
 ): ScheduledCallSlot[] {
   const normalizeCode = (value: string) => value.trim().toUpperCase();
@@ -200,9 +203,6 @@ export function restoreDailyAgendaSlotsFromSnapshot(
       .filter((client) => client.country === country)
       .map((client) => [normalizeCode(client.code), client]),
   );
-  const protectedCodes = new Set(
-    [...(options.protectedCodes || [])].map(normalizeCode),
-  );
   const seenCodes = new Set<string>();
   const restored: ScheduledCallSlot[] = [];
   const orderedRows = rows.slice().sort((left, right) => left.turnNumber - right.turnNumber);
@@ -210,6 +210,7 @@ export function restoreDailyAgendaSlotsFromSnapshot(
   for (const row of orderedRows) {
     const code = normalizeCode(row.clientCode);
     if (!code || seenCodes.has(code)) continue;
+    if (row.outsideAgenda === true) continue;
     const planned = plannedByCode.get(code);
     const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(
       row.callRoundLabel || planned?.callRoundLabel || '',
@@ -217,12 +218,9 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     const plannedIsEligible = Number(planned?.client.daysArrears) > 0
       || /reprogramaci[oó]n|promesa vencida/i.test(planned?.callRoundLabel || '');
     if (
-      options.repairCurrentDay
-      && !(Number(row.daysArrears) > 0)
-      && row.classification === 'unmanaged'
+      !(Number(row.daysArrears) > 0)
       && !isScheduledFollowUp
       && !plannedIsEligible
-      && !protectedCodes.has(code)
     ) continue;
 
     const daysArrears = row.daysArrears ?? 0;

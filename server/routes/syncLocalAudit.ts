@@ -833,19 +833,55 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const { body: inserted } = await supabaseRestRequest(
-      'bitacora_gestiones',
-      {
-        method: 'POST',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify(pending.map((record) => record.row)),
-      },
-      context,
-    );
-    const importedCount = verifyInsertedRows(pending, inserted);
+    let importedCount = 0;
+    let recoveredAfterWriteFailure = 0;
+    try {
+      const { body: inserted } = await supabaseRestRequest(
+        'bitacora_gestiones',
+        {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(pending.map((record) => record.row)),
+        },
+        context,
+      );
+      importedCount = verifyInsertedRows(pending, inserted);
+    } catch (error) {
+      const transientDatabaseFailure = error instanceof ApiAuthError
+        && error.status >= 500
+        && (error.code === 'DATABASE_REQUEST_FAILED' || error.code === 'DATABASE_UNAVAILABLE');
+      if (!transientDatabaseFailure) throw error;
+
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const rowsAfterFailure = await loadExistingRows(
+        clientIds,
+        isGeneralPortfolioManagement ? null : context.agent.id,
+        context,
+      );
+      const confirmedAfterFailure = pending.filter((record) =>
+        isAlreadyStored(record, rowsAfterFailure, codeById),
+      );
+      const recordsToRetry = pending.filter((record) =>
+        !isAlreadyStored(record, rowsAfterFailure, codeById),
+      );
+      recoveredAfterWriteFailure = confirmedAfterFailure.length;
+      alreadyPresentCount += recoveredAfterWriteFailure;
+      if (recordsToRetry.length > 0) {
+        const { body: retriedInsert } = await supabaseRestRequest(
+          'bitacora_gestiones',
+          {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify(recordsToRetry.map((record) => record.row)),
+          },
+          context,
+        );
+        importedCount = verifyInsertedRows(recordsToRetry, retriedInsert);
+      }
+    }
     let makeSync: MakeTelegestionResult = { status: 'skipped', reason: 'not_eligible' };
     const escalationFailedCodes: string[] = [];
-    if (!isLocalStorageSync && importedCount > 0) {
+    if (!isLocalStorageSync && (importedCount > 0 || recoveredAfterWriteFailure > 0)) {
       for (const record of pending) {
         if (telegestionOutcome(record.makeInput.tipificationCode, record.makeInput.managed) !== 'escalate') continue;
         try {

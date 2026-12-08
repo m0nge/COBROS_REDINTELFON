@@ -177,6 +177,45 @@ test('daily snapshot preserves an explicitly reprogrammed client without mora', 
   assert.deepEqual(merged.map((row) => row.clientCode), ['REPROGRAMMED', 'MORA']);
 });
 
+test('daily snapshots keep the 40-client assignment separate from managed current clients', () => {
+  const existing = [
+    ...Array.from({ length: 40 }, (_, index) =>
+      snapshotRow(`MORA${String(index + 1).padStart(2, '0')}`, index + 1, index + 1),
+    ),
+    ...Array.from({ length: 5 }, (_, index) => ({
+      ...snapshotRow(`CURRENT${index + 1}`, index + 41, 0),
+      classification: 'valid' as const,
+      managementType: 'Promesa de Pago',
+    })),
+  ];
+  const incoming = Array.from({ length: 40 }, (_, index) =>
+    snapshotRow(`MORA${String(index + 1).padStart(2, '0')}`, index + 1, index + 1),
+  );
+
+  const merged = mergeDailyReportRows(existing, incoming);
+  const metrics = getDailyReportMetrics(merged);
+
+  assert.equal(metrics.assigned, 40);
+  assert.equal(metrics.outsideAgenda, 5);
+  assert.equal(merged.filter((row) => row.outsideAgenda).length, 5);
+  assert.ok(merged.slice(40).every((row) => row.clientCode.startsWith('CURRENT')));
+});
+
+test('daily snapshots cap assignment at 40 and mark completed overflow as outside agenda', () => {
+  const incoming = Array.from({ length: 45 }, (_, index) => ({
+    ...snapshotRow(`MORA${String(index + 1).padStart(2, '0')}`, index + 1, index + 1),
+    classification: index < 40 ? 'unmanaged' as const : 'invalid' as const,
+    managementType: index < 40 ? '' : 'Sin Acuerdo',
+  }));
+
+  const merged = mergeDailyReportRows([], incoming);
+  const metrics = getDailyReportMetrics(merged);
+
+  assert.equal(metrics.assigned, 40);
+  assert.equal(metrics.outsideAgenda, 5);
+  assert.ok(merged.slice(40).every((row) => row.outsideAgenda === true));
+});
+
 test('daily snapshot does not move a client after mora changes during the assigned day', () => {
   const original = snapshotRow('FIXED-CLIENT', 1, 12);
   const updated = {
