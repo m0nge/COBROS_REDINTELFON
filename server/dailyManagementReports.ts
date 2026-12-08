@@ -15,6 +15,7 @@ const REPORT_RECIPIENTS = [
   { email: 'mfsandoval@red.com.gt', country: 'GT', cc: ['emendez@red.com.sv', 'jjimenez@red.com.sv'] },
   { email: 'kreyna@red.com.gt', country: 'GT', cc: ['emendez@red.com.sv', 'jjimenez@red.com.sv'] },
 ] as const;
+const REPORT_BACKFILL_DAYS = 7;
 const DELIVERY_RETRY_DELAY_MS = 15 * 60 * 1000;
 const DELIVERY_CLAIM_STALE_MS = 30 * 60 * 1000;
 
@@ -90,6 +91,32 @@ function elSalvadorDayRange(dateKey: string): { from: string; to: string } {
     from: new Date(start).toISOString(),
     to: new Date(start + 24 * 60 * 60 * 1000).toISOString(),
   };
+}
+
+function shiftDateKey(dateKey: string, days: number): string {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days, 12)).toISOString().slice(0, 10);
+}
+
+export function getPendingDailyManagementReportDates(
+  reportDate: string,
+  snapshots: Array<{ fecha: string; enviado_en?: unknown }>,
+  ledgerDates: string[] = [],
+): string[] {
+  const oldestDate = shiftDateKey(reportDate, -(REPORT_BACKFILL_DAYS - 1));
+  const snapshotByDate = new Map(snapshots.map((snapshot) => [snapshot.fecha, snapshot]));
+  const pendingDates = new Set<string>();
+  const isInWindow = (date: string) => date >= oldestDate && date <= reportDate;
+
+  snapshots.forEach((snapshot) => {
+    if (isInWindow(snapshot.fecha) && !snapshot.enviado_en) pendingDates.add(snapshot.fecha);
+  });
+  if (!snapshotByDate.has(reportDate)) pendingDates.add(reportDate);
+  ledgerDates.forEach((date) => {
+    if (isInWindow(date) && !snapshotByDate.get(date)?.enviado_en) pendingDates.add(date);
+  });
+
+  return [...pendingDates].sort();
 }
 
 function managementReportRow(record: Record<string, unknown>): DailyReportRow | null {
@@ -187,7 +214,13 @@ function safeErrorCode(error: unknown): string {
     return reference ? `${error.code}:${reference}` : error.code;
   }
   const message = error instanceof Error ? error.message : '';
-  return /^[A-Z0-9_:-]+$/.test(message) ? message : 'UNKNOWN_ERROR';
+  if (/^[A-Z0-9_:-]+$/.test(message)) return message;
+  const code = error && typeof error === 'object' && 'code' in error
+    ? String(error.code || '')
+    : '';
+  if (/^[A-Z0-9_:-]+$/i.test(code)) return code.toUpperCase();
+  const name = error instanceof Error ? error.name : '';
+  return /^[A-Z][A-Za-z0-9]*$/.test(name) ? name.toUpperCase() : 'UNKNOWN_ERROR';
 }
 
 function dateLabel(dateKey: string, country: DailyReportCountry): string {
@@ -201,6 +234,9 @@ function dateLabel(dateKey: string, country: DailyReportCountry): string {
 
 export async function runDailyManagementReports(now = new Date()) {
   const reportDate = previousElSalvadorDateKey(now);
+  const oldestDate = shiftDateKey(reportDate, -(REPORT_BACKFILL_DAYS - 1));
+  const oldestRange = elSalvadorDayRange(oldestDate);
+  const reportRange = elSalvadorDayRange(reportDate);
   const recipientEmails = REPORT_RECIPIENTS.map((recipient) => recipient.email);
   const agentParams = new URLSearchParams({
     select: 'id,email,nombre,pais',
@@ -222,29 +258,45 @@ export async function runDailyManagementReports(now = new Date()) {
   if (activeIds.length === 0) throw new Error('DAILY_REPORT_AGENTS_NOT_FOUND');
 
   const reportParams = new URLSearchParams({
-    select: 'agente_id,fecha,pais,nombre_agente,filas,enviado_en',
-    fecha: `eq.${reportDate}`,
+    select: 'agente_id,fecha,pais,nombre_agente,filas,enviado_en,procesando_en',
     agente_id: `in.(${activeIds.join(',')})`,
-    limit: '20',
+    order: 'fecha.asc,agente_id.asc',
+    limit: '1000',
   });
+  reportParams.append('fecha', `gte.${oldestDate}`);
+  reportParams.append('fecha', `lte.${reportDate}`);
   const { body: reportRowsResult } = await supabaseRestRequest(`reportes_agenda_diaria?${reportParams.toString()}`);
   if (!Array.isArray(reportRowsResult)) throw new Error('DAILY_REPORT_SNAPSHOT_LOOKUP_INVALID');
-  const reportsByAgentId = new Map<string, Record<string, unknown>>(
-    reportRowsResult.map((report: Record<string, unknown>) => [String(report.agente_id || ''), report]),
-  );
-  const { from: reportStart, to: reportEnd } = elSalvadorDayRange(reportDate);
+  const reportsByAgentDate = new Map<string, Record<string, unknown>>();
+  const snapshotsByAgentId = new Map<string, Array<{ fecha: string; enviado_en?: unknown }>>();
+  for (const report of reportRowsResult as Record<string, unknown>[]) {
+    const agentId = String(report.agente_id || '');
+    const date = String(report.fecha || '').slice(0, 10);
+    if (!agentId || !date) continue;
+    reportsByAgentDate.set(`${agentId}:${date}`, report);
+    const snapshots = snapshotsByAgentId.get(agentId) || [];
+    snapshots.push({ fecha: date, enviado_en: report.enviado_en });
+    snapshotsByAgentId.set(agentId, snapshots);
+  }
+
   const managementParams = new URLSearchParams({
     select: 'agente_id,tipo_gestion,contacto_exitoso,acuerdo,fecha_limite_pago,monto_comprometido,observaciones,valores_dinamicos,validacion_exitosa,created_at,clientes!inner(codigo,nombre,pais)',
     agente_id: `in.(${activeIds.join(',')})`,
-    and: `(created_at.gte.${reportStart},created_at.lt.${reportEnd})`,
+    and: `(created_at.gte.${oldestRange.from},created_at.lt.${reportRange.to})`,
     order: 'created_at.asc,id.asc',
     limit: '1000',
   });
-  const { body: managementRowsResult } = await supabaseRestRequest(
-    `bitacora_gestiones?${managementParams.toString()}`,
-  );
-  if (!Array.isArray(managementRowsResult)) throw new Error('DAILY_REPORT_MANAGEMENT_LOOKUP_INVALID');
-  const managementRowsByAgentId = new Map<string, DailyReportRow[]>();
+  const managementRowsResult: Record<string, unknown>[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    managementParams.set('offset', String(offset));
+    const { body } = await supabaseRestRequest(`bitacora_gestiones?${managementParams.toString()}`);
+    if (!Array.isArray(body)) throw new Error('DAILY_REPORT_MANAGEMENT_LOOKUP_INVALID');
+    managementRowsResult.push(...body as Record<string, unknown>[]);
+    if (body.length < 1000) break;
+  }
+
+  const managementRowsByAgentDate = new Map<string, DailyReportRow[]>();
+  const managementDatesByAgent = new Map<string, Set<string>>();
   const countryByAgentId = new Map([...activeAgents.values()].map((agent) => [agent.id, agent.country]));
   for (const record of managementRowsResult as Record<string, unknown>[]) {
     const agentId = String(record.agente_id || '');
@@ -254,9 +306,28 @@ export async function runDailyManagementReports(now = new Date()) {
       ? String((client as Record<string, unknown>).pais || '')
       : '';
     if (!row || countryByAgentId.get(agentId) !== clientCountry) continue;
-    const agentRows = managementRowsByAgentId.get(agentId) || [];
+    const createdAt = new Date(String(record.created_at || ''));
+    if (Number.isNaN(createdAt.getTime())) continue;
+    const date = getElSalvadorDateKey(createdAt);
+    const key = `${agentId}:${date}`;
+    const agentRows = managementRowsByAgentDate.get(key) || [];
     agentRows.push(row);
-    managementRowsByAgentId.set(agentId, agentRows);
+    managementRowsByAgentDate.set(key, agentRows);
+    const dates = managementDatesByAgent.get(agentId) || new Set<string>();
+    dates.add(date);
+    managementDatesByAgent.set(agentId, dates);
+  }
+
+  const reportDatesByAgent = new Map<string, string[]>();
+  for (const { id: agentId } of activeAgents.values()) {
+    reportDatesByAgent.set(
+      agentId,
+      getPendingDailyManagementReportDates(
+        reportDate,
+        snapshotsByAgentId.get(agentId) || [],
+        [...(managementDatesByAgent.get(agentId) || [])],
+      ),
+    );
   }
 
   const { transport, from } = smtpTransport();
@@ -267,117 +338,120 @@ export async function runDailyManagementReports(now = new Date()) {
   let failed = 0;
   try {
     for (const recipient of REPORT_RECIPIENTS) {
-      const agentId = activeAgents.get(recipient.email);
-      const report = agentId ? reportsByAgentId.get(agentId.id) : undefined;
-      if (!agentId || report?.enviado_en) {
+      const agent = activeAgents.get(recipient.email);
+      if (!agent) {
         skipped += 1;
         continue;
       }
-      if (agentId.country !== recipient.country || (report && report.pais !== recipient.country)) {
-        skipped += 1;
-        console.error(`[daily report] Country mismatch for ${recipient.email}; delivery skipped.`);
-        continue;
-      }
-      const assignedRows = report ? reportRows(report.filas) : [];
-      if (!assignedRows) {
-        skipped += 1;
-        console.error(`[daily report] Invalid agenda snapshot for ${recipient.email} on ${reportDate}.`);
-        continue;
-      }
-      const rows = mergeLedgerRows(
-        assignedRows,
-        managementRowsByAgentId.get(agentId.id) || [],
-      );
-      if (rows.length === 0) {
-        skipped += 1;
-        if (!report) console.warn(`[daily report] No agenda snapshot or managements for ${recipient.email} on ${reportDate}.`);
-        continue;
-      }
-      const country = recipient.country;
-      const agentName = String(report?.nombre_agente || recipient.email);
-      const subject = `Reporte diario de cobranza · ${country === 'SV' ? 'El Salvador' : 'Guatemala'} · ${dateLabel(reportDate, country)}`;
-      const html = createDailyReportEmailHtml({ dateKey: reportDate, rows }, { agentName, country });
-      await supabaseRestRequest('reportes_agenda_diaria?on_conflict=agente_id,fecha', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify({
-          agente_id: agentId.id,
-          fecha: reportDate,
-          pais: country,
-          nombre_agente: String(report?.nombre_agente || recipient.email),
-          filas: rows,
-          actualizado_en: new Date().toISOString(),
-        }),
-      });
-      const claimTime = new Date();
-      const claimTimeIso = claimTime.toISOString();
-      const staleClaimParams = new URLSearchParams({
-        agente_id: `eq.${agentId.id}`,
-        fecha: `eq.${reportDate}`,
-        enviado_en: 'is.null',
-        procesando_en: `lt.${new Date(claimTime.getTime() - DELIVERY_CLAIM_STALE_MS).toISOString()}`,
-      });
-      await supabaseRestRequest(`reportes_agenda_diaria?${staleClaimParams.toString()}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ procesando_en: null }),
-      });
-      const claimParams = new URLSearchParams({
-        agente_id: `eq.${agentId.id}`,
-        fecha: `eq.${reportDate}`,
-        enviado_en: 'is.null',
-        procesando_en: 'is.null',
-      });
-      const { body: claimRows } = await supabaseRestRequest(`reportes_agenda_diaria?${claimParams.toString()}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ procesando_en: claimTimeIso }),
-      });
-      if (!Array.isArray(claimRows) || claimRows.length === 0) {
-        skipped += 1;
-        continue;
-      }
-      try {
-        await transport.sendMail({
-          from,
-          to: recipient.email,
-          cc: [...recipient.cc],
-          subject,
-          text: `Reporte diario de cobranza de ${agentName} · ${reportDate}. Gestiones: ${rows.length}.`,
-          html,
-          attachments: [{ filename: 'red_logo.jpg', content: logo, cid: 'red-logo' }],
-        });
-        const updateParams = new URLSearchParams({
-          agente_id: `eq.${agentId.id}`,
-          fecha: `eq.${reportDate}`,
-          enviado_en: 'is.null',
-          procesando_en: `eq.${claimTimeIso}`,
-        });
-        await supabaseRestRequest(`reportes_agenda_diaria?${updateParams.toString()}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
+      for (const date of reportDatesByAgent.get(agent.id) || []) {
+        const report = reportsByAgentDate.get(`${agent.id}:${date}`);
+        if (report?.enviado_en) {
+          skipped += 1;
+          continue;
+        }
+        if (agent.country !== recipient.country || (report && report.pais !== recipient.country)) {
+          skipped += 1;
+          console.error(`[daily report] Country mismatch for ${recipient.email}; delivery skipped.`);
+          continue;
+        }
+        const assignedRows = report ? reportRows(report.filas) : [];
+        if (!assignedRows) {
+          skipped += 1;
+          console.error(`[daily report] Invalid agenda snapshot for ${recipient.email} on ${date}.`);
+          continue;
+        }
+        const ledgerRows = managementRowsByAgentDate.get(`${agent.id}:${date}`) || [];
+        const rows = mergeLedgerRows(assignedRows, ledgerRows);
+        if (rows.length === 0) {
+          skipped += 1;
+          if (!report) console.warn(`[daily report] No agenda snapshot or managements for ${recipient.email} on ${date}.`);
+          continue;
+        }
+        const country = recipient.country;
+        const agentName = String(report?.nombre_agente || recipient.email);
+        const subject = `Reporte diario de cobranza · ${country === 'SV' ? 'El Salvador' : 'Guatemala'} · ${dateLabel(date, country)}`;
+        const html = createDailyReportEmailHtml({ dateKey: date, rows }, { agentName, country });
+        await supabaseRestRequest('reportes_agenda_diaria?on_conflict=agente_id,fecha', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
           body: JSON.stringify({
-            enviado_en: new Date().toISOString(),
-            procesando_en: null,
+            agente_id: agent.id,
+            fecha: date,
+            pais: country,
+            nombre_agente: String(report?.nombre_agente || recipient.email),
+            filas: rows,
+            actualizado_en: new Date().toISOString(),
           }),
         });
-        sent += 1;
-        console.info(`[daily report] Sent ${reportDate} to ${recipient.email}.`);
-      } catch (error) {
-        const releaseParams = new URLSearchParams({
-          agente_id: `eq.${agentId.id}`,
-          fecha: `eq.${reportDate}`,
+        const claimTime = new Date();
+        const claimTimeIso = claimTime.toISOString();
+        const staleClaimParams = new URLSearchParams({
+          agente_id: `eq.${agent.id}`,
+          fecha: `eq.${date}`,
           enviado_en: 'is.null',
-          procesando_en: `eq.${claimTimeIso}`,
+          procesando_en: `lt.${new Date(claimTime.getTime() - DELIVERY_CLAIM_STALE_MS).toISOString()}`,
         });
-        await supabaseRestRequest(`reportes_agenda_diaria?${releaseParams.toString()}`, {
+        await supabaseRestRequest(`reportes_agenda_diaria?${staleClaimParams.toString()}`, {
           method: 'PATCH',
           headers: { Prefer: 'return=minimal' },
           body: JSON.stringify({ procesando_en: null }),
-        }).catch(() => undefined);
-        failed += 1;
-        const code = error instanceof Error ? error.message : 'UNKNOWN_ERROR';
-        console.error(`[daily report] Delivery failed for ${recipient.email}: ${/^[A-Z0-9_:-]+$/.test(code) ? code : 'UNKNOWN_ERROR'}.`);
+        });
+        const claimParams = new URLSearchParams({
+          agente_id: `eq.${agent.id}`,
+          fecha: `eq.${date}`,
+          enviado_en: 'is.null',
+          procesando_en: 'is.null',
+        });
+        const { body: claimRows } = await supabaseRestRequest(`reportes_agenda_diaria?${claimParams.toString()}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ procesando_en: claimTimeIso }),
+        });
+        if (!Array.isArray(claimRows) || claimRows.length === 0) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await transport.sendMail({
+            from,
+            to: recipient.email,
+            cc: [...recipient.cc],
+            subject,
+            text: `Reporte diario de cobranza de ${agentName} · ${date}. Gestiones: ${rows.length}.`,
+            html,
+            attachments: [{ filename: 'red_logo.jpg', content: logo, cid: 'red-logo' }],
+          });
+          const updateParams = new URLSearchParams({
+            agente_id: `eq.${agent.id}`,
+            fecha: `eq.${date}`,
+            enviado_en: 'is.null',
+            procesando_en: `eq.${claimTimeIso}`,
+          });
+          await supabaseRestRequest(`reportes_agenda_diaria?${updateParams.toString()}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              enviado_en: new Date().toISOString(),
+              procesando_en: null,
+            }),
+          });
+          sent += 1;
+          console.info(`[daily report] Sent ${date} to ${recipient.email}.`);
+        } catch (error) {
+          const releaseParams = new URLSearchParams({
+            agente_id: `eq.${agent.id}`,
+            fecha: `eq.${date}`,
+            enviado_en: 'is.null',
+            procesando_en: `eq.${claimTimeIso}`,
+          });
+          await supabaseRestRequest(`reportes_agenda_diaria?${releaseParams.toString()}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ procesando_en: null }),
+          }).catch(() => undefined);
+          failed += 1;
+          console.error(`[daily report] Delivery failed for ${recipient.email}: ${safeErrorCode(error)}.`);
+        }
       }
     }
   } finally {
