@@ -74,6 +74,41 @@ export function buildDailyAgendaEligibleClients<
 }
 
 /**
+ * Returns remaining clients with live SAN-verified positive balance and mora
+ * that were not included in the prior-month mora snapshot, so a short day can
+ * still reach its daily quota using strictly overdue clients.
+ */
+export function buildVerifiedMoraFallbackClients<
+  T extends DailyAgendaCandidate & {
+    daysArrears?: number;
+    moraRange?: MoraRange;
+    debtVerified?: boolean;
+    totalDebt?: number | null;
+  },
+>(
+  clients: T[],
+  primaryEligibleCodes: Iterable<string>,
+): Array<T & { daysArrears: number; moraRange: MoraRange }> {
+  const excludedCodes = new Set(
+    [...primaryEligibleCodes]
+      .map((code) => String(code || '').trim().toUpperCase())
+      .filter(Boolean),
+  );
+  return filterAgendaClientsByVerifiedOutstandingBalance(clients).flatMap((client) => {
+    const code = String(client.code || '').trim().toUpperCase();
+    const daysArrears = Number(client.daysArrears);
+    if (!code || excludedCodes.has(code) || !Number.isFinite(daysArrears) || daysArrears <= 0) {
+      return [];
+    }
+    return [{
+      ...client,
+      daysArrears,
+      moraRange: calculateMoraRange(daysArrears),
+    }];
+  });
+}
+
+/**
  * Filters slots against the eligible client codes selected by the caller.
  */
 export function filterAgendaSlotsByEligibleCodes<
