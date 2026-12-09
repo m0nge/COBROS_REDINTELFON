@@ -10,6 +10,7 @@ import {
   buildNoPromiseFollowUpCodes,
   buildOverdueUnpaidPromiseCodes,
   buildPromiseUnavailableCodes,
+  buildVerifiedMoraFallbackClients,
   calculateDailyAgendaProgress,
   filterAgendaClientsByInvoiceEligibility,
   filterAgendaClientsByVerifiedOutstandingBalance,
@@ -1095,4 +1096,62 @@ test('a previous-month payment does not block a client with verified positive ba
   assert.equal(selected.length, 40);
   assert.equal(counts.shortfall, 0);
   assert.equal(counts.excludedPaid, 1);
+});
+
+test('verified mora fallback fills a 33-client day to 40 using strictly overdue verified-balance clients', () => {
+  const reschedules = Array.from({ length: 26 }, (_, index) => ({
+    code: `RES${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 8,
+    debtVerified: true,
+    totalDebt: 200,
+  }));
+  const primaryMora = Array.from({ length: 7 }, (_, index) => ({
+    code: `PRI${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 8,
+    debtVerified: true,
+    totalDebt: 180,
+  }));
+  const fallbackMora = Array.from({ length: 10 }, (_, index) => ({
+    code: `FBK${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 8 + index,
+    debtVerified: true,
+    totalDebt: 150,
+  }));
+  const ineligible = [
+    { code: 'ALDIA01', daysArrears: 0, debtVerified: true, totalDebt: 500 },
+    { code: 'UNVER01', daysArrears: 15, debtVerified: false, totalDebt: 500 },
+    { code: 'ZERO01', daysArrears: 15, debtVerified: true, totalDebt: 0 },
+  ];
+  const portfolio = [...reschedules, ...primaryMora, ...fallbackMora, ...ineligible];
+  const verifiedMoraByCode = Object.fromEntries(
+    [...reschedules, ...primaryMora].map((client) => [client.code, client.daysArrears]),
+  );
+
+  const primaryEligible = buildDailyAgendaEligibleClients(portfolio, verifiedMoraByCode);
+  assert.equal(primaryEligible.length, 33);
+
+  const fallbackEligible = buildVerifiedMoraFallbackClients(
+    portfolio,
+    primaryEligible.map((client) => client.code),
+  );
+  assert.deepEqual(
+    fallbackEligible.map((client) => client.code),
+    fallbackMora.map((client) => client.code),
+  );
+
+  const currentCodes = new Set(primaryEligible.map((client) => client.code));
+  const refill = selectDailyAgendaRefillCandidates(fallbackEligible, {
+    target: 40,
+    dateKey: '2026-12-09',
+    currentCodes,
+    unavailableCodes: new Set(),
+    completedDailySlotKeys: new Set(),
+    explicitDateByCode: new Map(),
+    plannedCallCounts: new Map(),
+    priorityIndex: new Map(portfolio.map((client, index) => [client.code, index])),
+  });
+
+  assert.equal(currentCodes.size + refill.length, 40);
+  assert.ok(refill.every((client) => client.daysArrears > 0 && client.debtVerified === true && client.totalDebt > 0));
+  assert.ok(!refill.some((client) => ['ALDIA01', 'UNVER01', 'ZERO01'].includes(client.code)));
 });

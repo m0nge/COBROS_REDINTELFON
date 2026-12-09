@@ -18,6 +18,7 @@ import {
   buildLatestExplicitRescheduleDates,
   buildOverdueUnpaidPromiseCodes,
   buildPromiseUnavailableCodes,
+  buildVerifiedMoraFallbackClients,
   composeDailyAgenda,
   filterAgendaClientsByInvoiceEligibility,
   filterAgendaSlotsByEligibleCodes,
@@ -852,8 +853,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     );
     const dailyEligibleClients = (isCurrentOrFutureMonth ? outstandingBalanceClients : agendaClients)
       .filter((client) => Number(client.daysArrears) > 0);
+    const verifiedMoraFallbackClients = isCurrentOrFutureMonth
+      ? buildVerifiedMoraFallbackClients(
+        prioritizedClients,
+        dailyEligibleClients.map((client) => client.code),
+      )
+      : [];
     const invoiceEligibleSet = new Set(
-      dailyEligibleClients.map((client) => client.code.trim().toUpperCase()),
+      [...dailyEligibleClients, ...verifiedMoraFallbackClients].map((client) => client.code.trim().toUpperCase()),
     );
     const schedule = buildWorkloadSchedule1To21(
       scheduleClients,
@@ -977,7 +984,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     // Keep explicit reschedules ahead of routine calls, moving lower-priority
     // calls into later open slots before filling remaining daily vacancies.
     const dailyTarget = clientsPerDay;
-    const priorityIndex = new Map(scheduleClients.map((client, index) => [client.code, index]));
+    const priorityIndex = new Map(prioritizedClients.map((client, index) => [client.code, index]));
     for (const day of operationalBusinessDays) {
       if (day <= protectedThroughDay) continue;
       const daySlots = schedule[day] ||= [];
@@ -1139,42 +1146,52 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         const code = client.code.trim().toUpperCase();
         return overdue.has(code) || dueReschedules.includes(code);
       });
-      const composition = composeDailyAgenda([...dailyEligibleClients, ...priorityClients].map((client) => ({
-        code: client.code,
-        daysArrears: client.daysArrears,
-        totalDebt: client.totalDebt,
-        debtVerified: client.debtVerified === true,
-        hasManager: true,
-      })), {
-        target: dailyTarget,
-        overduePromiseCodes: overdue,
-        dueRescheduleCodes: dueReschedules,
-        unavailableCodes: blockedForDay,
-      });
       const present = new Set(slots.map((slot) => slot.client.code.trim().toUpperCase()));
       const next = [...slots];
       const dayNumber = Number(dateKey.slice(8, 10));
-      for (const candidate of composition.selected) {
-        if (next.length >= dailyTarget) break;
-        if (present.has(candidate.code)) continue;
-        const source = [...dailyEligibleClients, ...priorityClients]
-          .find((client) => client.code.trim().toUpperCase() === candidate.code);
-        if (!source) continue;
-        const turnNumber = next.length + 1;
-        const callRoundLabel = overdue.has(candidate.code)
-          ? 'Seguimiento de promesa vencida'
-          : dueReschedules.includes(candidate.code)
-            ? 'Reprogramación programada'
-            : 'Seguimiento por mora';
-        next.push({
-          client: { ...source, scheduledDay: dayNumber, callRound: 1, callRoundLabel },
-          scheduledDay: dayNumber,
-          callRound: 1,
-          callRoundLabel,
-          turnNumber,
-          timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+      const appendTopUpCandidates = (pool: typeof prioritizedClients) => {
+        const remaining = Math.max(0, dailyTarget - next.length);
+        if (remaining === 0) return;
+        const unavailable = new Set([...blockedForDay, ...present]);
+        const composition = composeDailyAgenda(pool.map((client) => ({
+          code: client.code,
+          daysArrears: client.daysArrears,
+          totalDebt: client.totalDebt,
+          debtVerified: client.debtVerified === true,
+          hasManager: true,
+        })), {
+          target: remaining,
+          overduePromiseCodes: overdue,
+          dueRescheduleCodes: dueReschedules,
+          unavailableCodes: unavailable,
         });
-        present.add(candidate.code);
+        for (const candidate of composition.selected) {
+          if (next.length >= dailyTarget) break;
+          if (present.has(candidate.code)) continue;
+          const source = pool.find((client) => client.code.trim().toUpperCase() === candidate.code);
+          if (!source) continue;
+          const turnNumber = next.length + 1;
+          const callRoundLabel = overdue.has(candidate.code)
+            ? 'Seguimiento de promesa vencida'
+            : dueReschedules.includes(candidate.code)
+              ? 'Reprogramación programada'
+              : 'Seguimiento por mora';
+          next.push({
+            client: { ...source, scheduledDay: dayNumber, callRound: 1, callRoundLabel },
+            scheduledDay: dayNumber,
+            callRound: 1,
+            callRoundLabel,
+            turnNumber,
+            timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+          });
+          present.add(candidate.code);
+          plannedCallCounts.set(source.code, (plannedCallCounts.get(source.code) || 0) + 1);
+        }
+      };
+
+      appendTopUpCandidates([...dailyEligibleClients, ...priorityClients]);
+      if (next.length < dailyTarget && verifiedMoraFallbackClients.length > 0) {
+        appendTopUpCandidates(verifiedMoraFallbackClients);
       }
       return next;
     };
@@ -1327,49 +1344,66 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           priorityIndex,
           priorityCodes: priorityCodeSet,
         });
-
-        refillCandidates.forEach((candidate) => {
-          const priorDates = new Set<string>();
-          Object.entries(completedAwareSchedule).forEach(([scheduledDay, slots]) => {
-            if (Number(scheduledDay) >= day) return;
-            slots.forEach((slot) => {
-              if (slot.client.code === candidate.code) {
-                priorDates.add(toDateKey(selectedYear, selectedMonth, Number(scheduledDay)));
+        const appendRefillCandidates = (candidates: typeof dailyEligibleClients) => {
+          candidates.forEach((candidate) => {
+            const priorDates = new Set<string>();
+            Object.entries(completedAwareSchedule).forEach(([scheduledDay, slots]) => {
+              if (Number(scheduledDay) >= day) return;
+              slots.forEach((slot) => {
+                if (slot.client.code === candidate.code) {
+                  priorDates.add(toDateKey(selectedYear, selectedMonth, Number(scheduledDay)));
+                }
+              });
+            });
+            agentAuditRecords.forEach((record) => {
+              const recordDateKey = getManagementScheduledDateKey(record);
+              if (
+                record.clientCode === candidate.code
+                && isCountableManagement(record)
+                && recordDateKey
+                && recordDateKey < dateKey
+              ) {
+                priorDates.add(recordDateKey);
               }
             });
-          });
-          agentAuditRecords.forEach((record) => {
-            const recordDateKey = getManagementScheduledDateKey(record);
-            if (
-              record.clientCode === candidate.code
-              && isCountableManagement(record)
-              && recordDateKey
-              && recordDateKey < dateKey
-            ) {
-              priorDates.add(recordDateKey);
-            }
-          });
-          const callRound = priorDates.size + 1;
-          const callRoundLabel = callRound === 1
-            ? '1ª Llamada (Reposición de agenda)'
-            : `${callRound}ª Llamada (Seguimiento por mora)`;
-          const turnNumber = daySlots.length + 1;
-          daySlots.push({
-            client: {
-              ...candidate,
+            const callRound = priorDates.size + 1;
+            const callRoundLabel = callRound === 1
+              ? '1ª Llamada (Reposición de agenda)'
+              : `${callRound}ª Llamada (Seguimiento por mora)`;
+            const turnNumber = daySlots.length + 1;
+            daySlots.push({
+              client: {
+                ...candidate,
+                scheduledDay: day,
+                callRound,
+                callRoundLabel,
+              },
               scheduledDay: day,
               callRound,
               callRoundLabel,
-            },
-            scheduledDay: day,
-            callRound,
-            callRoundLabel,
-            turnNumber,
-            timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+              turnNumber,
+              timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+            });
+            dayCodes.add(candidate.code);
+            plannedCallCounts.set(candidate.code, (plannedCallCounts.get(candidate.code) || 0) + 1);
           });
-          dayCodes.add(candidate.code);
-          plannedCallCounts.set(candidate.code, (plannedCallCounts.get(candidate.code) || 0) + 1);
-        });
+        };
+
+        appendRefillCandidates(refillCandidates);
+        if (dayCodes.size < pendingTarget && verifiedMoraFallbackClients.length > 0) {
+          const fallbackRefillCandidates = selectDailyAgendaRefillCandidates(verifiedMoraFallbackClients, {
+            target: pendingTarget,
+            dateKey,
+            currentCodes: dayCodes,
+            unavailableCodes,
+            completedDailySlotKeys,
+            explicitDateByCode,
+            plannedCallCounts,
+            priorityIndex,
+            priorityCodes: priorityCodeSet,
+          });
+          appendRefillCandidates(fallbackRefillCandidates);
+        }
       }
 
       completedAwareSchedule[day] = topUpDay(
