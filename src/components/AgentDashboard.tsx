@@ -12,6 +12,7 @@ import {
   getMonthlyStateReadWarning,
 } from '../utils/authoritativeManagement';
 import {
+  buildCurrentPositiveBalanceFallbackClients,
   buildFutureAgendaUnavailableCodes,
   buildDailyAgendaEligibleClients,
   buildDailyAgendaPriorityPlan,
@@ -859,8 +860,15 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         dailyEligibleClients.map((client) => client.code),
       )
       : [];
+    const currentPositiveBalanceFallbackClients = isCurrentOrFutureMonth
+      ? buildCurrentPositiveBalanceFallbackClients(
+        prioritizedClients,
+        [...dailyEligibleClients, ...verifiedMoraFallbackClients].map((client) => client.code),
+      )
+      : [];
     const invoiceEligibleSet = new Set(
-      [...dailyEligibleClients, ...verifiedMoraFallbackClients].map((client) => client.code.trim().toUpperCase()),
+      [...dailyEligibleClients, ...verifiedMoraFallbackClients, ...currentPositiveBalanceFallbackClients]
+        .map((client) => client.code.trim().toUpperCase()),
     );
     const schedule = buildWorkloadSchedule1To21(
       scheduleClients,
@@ -1149,7 +1157,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const present = new Set(slots.map((slot) => slot.client.code.trim().toUpperCase()));
       const next = [...slots];
       const dayNumber = Number(dateKey.slice(8, 10));
-      const appendTopUpCandidates = (pool: typeof prioritizedClients) => {
+      const appendTopUpCandidates = (
+        pool: typeof prioritizedClients,
+        options?: { includeCurrentPositiveBalance?: boolean; defaultLabel?: string },
+      ) => {
         const remaining = Math.max(0, dailyTarget - next.length);
         if (remaining === 0) return;
         const unavailable = new Set([...blockedForDay, ...present]);
@@ -1164,6 +1175,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           overduePromiseCodes: overdue,
           dueRescheduleCodes: dueReschedules,
           unavailableCodes: unavailable,
+          includeCurrentPositiveBalance: options?.includeCurrentPositiveBalance,
         });
         for (const candidate of composition.selected) {
           if (next.length >= dailyTarget) break;
@@ -1175,7 +1187,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             ? 'Seguimiento de promesa vencida'
             : dueReschedules.includes(candidate.code)
               ? 'Reprogramación programada'
-              : 'Seguimiento por mora';
+              : (options?.defaultLabel || 'Seguimiento por mora');
           next.push({
             client: { ...source, scheduledDay: dayNumber, callRound: 1, callRoundLabel },
             scheduledDay: dayNumber,
@@ -1192,6 +1204,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       appendTopUpCandidates([...dailyEligibleClients, ...priorityClients]);
       if (next.length < dailyTarget && verifiedMoraFallbackClients.length > 0) {
         appendTopUpCandidates(verifiedMoraFallbackClients);
+      }
+      if (next.length < dailyTarget && currentPositiveBalanceFallbackClients.length > 0) {
+        appendTopUpCandidates(currentPositiveBalanceFallbackClients, {
+          includeCurrentPositiveBalance: true,
+          defaultLabel: 'Seguimiento preventivo (0-30 días)',
+        });
       }
       return next;
     };
@@ -1344,7 +1362,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           priorityIndex,
           priorityCodes: priorityCodeSet,
         });
-        const appendRefillCandidates = (candidates: typeof dailyEligibleClients) => {
+        const appendRefillCandidates = (
+          candidates: typeof dailyEligibleClients,
+          labelOverride?: string,
+        ) => {
           candidates.forEach((candidate) => {
             const priorDates = new Set<string>();
             Object.entries(completedAwareSchedule).forEach(([scheduledDay, slots]) => {
@@ -1367,9 +1388,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               }
             });
             const callRound = priorDates.size + 1;
-            const callRoundLabel = callRound === 1
-              ? '1ª Llamada (Reposición de agenda)'
-              : `${callRound}ª Llamada (Seguimiento por mora)`;
+            const callRoundLabel = labelOverride || (
+              callRound === 1
+                ? '1ª Llamada (Reposición de agenda)'
+                : `${callRound}ª Llamada (Seguimiento por mora)`
+            );
             const turnNumber = daySlots.length + 1;
             daySlots.push({
               client: {
@@ -1403,6 +1426,20 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             priorityCodes: priorityCodeSet,
           });
           appendRefillCandidates(fallbackRefillCandidates);
+        }
+        if (dayCodes.size < pendingTarget && currentPositiveBalanceFallbackClients.length > 0) {
+          const preventiveRefillCandidates = selectDailyAgendaRefillCandidates(currentPositiveBalanceFallbackClients, {
+            target: pendingTarget,
+            dateKey,
+            currentCodes: dayCodes,
+            unavailableCodes,
+            completedDailySlotKeys,
+            explicitDateByCode,
+            plannedCallCounts,
+            priorityIndex,
+            priorityCodes: priorityCodeSet,
+          });
+          appendRefillCandidates(preventiveRefillCandidates, 'Seguimiento preventivo (0-30 días)');
         }
       }
 

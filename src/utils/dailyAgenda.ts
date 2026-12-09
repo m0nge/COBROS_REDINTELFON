@@ -109,6 +109,42 @@ export function buildVerifiedMoraFallbackClients<
 }
 
 /**
+ * Returns remaining active portfolio clients with a live SAN-verified positive
+ * balance and no arrears yet (0-30 days preventive follow-up), used only after
+ * overdue promises, due reschedules, and all overdue clients when a day is
+ * still short of its 40-client daily quota.
+ */
+export function buildCurrentPositiveBalanceFallbackClients<
+  T extends DailyAgendaCandidate & {
+    daysArrears?: number;
+    moraRange?: MoraRange;
+    debtVerified?: boolean;
+    totalDebt?: number | null;
+  },
+>(
+  clients: T[],
+  excludedEligibleCodes: Iterable<string>,
+): Array<T & { daysArrears: number; moraRange: MoraRange }> {
+  const excludedCodes = new Set(
+    [...excludedEligibleCodes]
+      .map((code) => String(code || '').trim().toUpperCase())
+      .filter(Boolean),
+  );
+  return filterAgendaClientsByVerifiedOutstandingBalance(clients).flatMap((client) => {
+    const code = String(client.code || '').trim().toUpperCase();
+    const daysArrears = Number(client.daysArrears) || 0;
+    if (!code || excludedCodes.has(code) || daysArrears > 0) {
+      return [];
+    }
+    return [{
+      ...client,
+      daysArrears: 0,
+      moraRange: '0-30' as MoraRange,
+    }];
+  });
+}
+
+/**
  * Filters slots against the eligible client codes selected by the caller.
  */
 export function filterAgendaSlotsByEligibleCodes<
@@ -783,6 +819,7 @@ export interface DailyAgendaCompositionOptions {
   overduePromiseCodes: Iterable<string>;
   dueRescheduleCodes: Iterable<string>;
   unavailableCodes: Iterable<string>;
+  includeCurrentPositiveBalance?: boolean;
 }
 
 export interface DailyAgendaCompositionCounts {
@@ -871,7 +908,14 @@ export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
     const overduePromise = overduePromiseCodes.has(client.code);
     const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
     const mora = !overduePromise && !dueReschedule && daysArrears > 0;
-    if (!overduePromise && !dueReschedule && !mora) {
+    const currentPositiveBalance = !overduePromise
+      && !dueReschedule
+      && !mora
+      && options.includeCurrentPositiveBalance === true
+      && client.debtVerified === true
+      && Number.isFinite(balance)
+      && balance > 0;
+    if (!overduePromise && !dueReschedule && !mora && !currentPositiveBalance) {
       counts.positiveBalanceWithoutMora += 1;
       continue;
     }
@@ -884,7 +928,8 @@ export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
     }
     if (overduePromise) counts.overduePromise += 1;
     else if (dueReschedule) counts.dueReschedule += 1;
-    else counts.mora += 1;
+    else if (mora) counts.mora += 1;
+    else counts.positiveBalanceWithoutMora += 1;
     eligible.push({
       ...client,
       daysArrears,
