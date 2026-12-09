@@ -20,14 +20,18 @@ export interface DailyAgendaDisplaySlot extends ScheduledCallSlot {
 
 export interface AssignedAgendaLookup {
   assignedCodesByDate: Map<string, Set<string>>;
-  assignedDatesByCode: Map<string, string[]>;
+  regularAssignedDatesByCode: Map<string, string[]>;
+  verifiedAssignedDates?: Set<string>;
 }
 
+const FOLLOW_UP_SLOT_PATTERN = /reprogramaci[oó]n|promesa vencida/i;
+
 export function buildAssignedAgendaLookup(
-  slotsByDate: Iterable<readonly [string, Iterable<{ client: { code: string } }>]>,
+  slotsByDate: Iterable<readonly [string, Iterable<{ client: { code: string }; callRoundLabel?: string }>]>,
+  verifiedAssignedDates?: Iterable<string>,
 ): AssignedAgendaLookup {
   const assignedCodesByDate = new Map<string, Set<string>>();
-  const dateSetsByCode = new Map<string, Set<string>>();
+  const regularDateSetsByCode = new Map<string, Set<string>>();
 
   for (const [dateKey, slots] of slotsByDate) {
     if (!dateKey) continue;
@@ -36,58 +40,78 @@ export function buildAssignedAgendaLookup(
       const code = String(slot.client.code || '').trim().toUpperCase();
       if (!code) continue;
       codes.add(code);
-      const dates = dateSetsByCode.get(code) || new Set<string>();
-      dates.add(dateKey);
-      dateSetsByCode.set(code, dates);
+      if (!FOLLOW_UP_SLOT_PATTERN.test(String(slot.callRoundLabel || ''))) {
+        const dates = regularDateSetsByCode.get(code) || new Set<string>();
+        dates.add(dateKey);
+        regularDateSetsByCode.set(code, dates);
+      }
     }
     assignedCodesByDate.set(dateKey, codes);
   }
 
-  const assignedDatesByCode = new Map<string, string[]>();
-  dateSetsByCode.forEach((dates, code) => {
-    assignedDatesByCode.set(code, [...dates].sort());
+  const regularAssignedDatesByCode = new Map<string, string[]>();
+  regularDateSetsByCode.forEach((dates, code) => {
+    regularAssignedDatesByCode.set(code, [...dates].sort());
   });
-  return { assignedCodesByDate, assignedDatesByCode };
+  return {
+    assignedCodesByDate,
+    regularAssignedDatesByCode,
+    verifiedAssignedDates: verifiedAssignedDates ? new Set(verifiedAssignedDates) : undefined,
+  };
 }
 
 /**
  * Resolves which agenda date owns a persisted management record:
- * 1. If the client is assigned on its scheduled date, keep that date.
- * 2. Else if the client is assigned on the date the management was actually
- *    recorded (created_at in El Salvador), attach it to that assigned day so
- *    completed work never remains "Pendiente" due to a stale scheduledForDate.
- * 3. Else if the client is assigned on another day in the same month's agenda
- *    (e.g. an advance management from Mi Cartera), route it to that assigned
- *    day (preferring the earliest assigned day >= activity date) instead of
- *    dumping it as "Fuera de agenda" on the day it was entered.
- * 4. Otherwise fall back to scheduledDate || activityDate.
+ * 1. If the client is assigned on the day the management was actually recorded
+ *    (created_at in El Salvador), attach it to that day so completed assigned
+ *    calls never remain "Pendiente" because of a stale scheduledForDate.
+ * 2. If the record has an explicit scheduledForDate where the client is
+ *    assigned, honor it for same-day/past dates, or for future regular planned
+ *    slots when the record is not a reschedule (never let a prior day's
+ *    reschedule satisfy a future "Reprogramación programada" slot).
+ * 3. Only when the activity day's full assigned list is verified and does not
+ *    contain the client (and the record is not a reschedule), route an advance
+ *    management onto the client's next regular assigned day.
+ * 4. Otherwise keep the record on its activity date (or scheduled date).
  */
 export function resolveEffectiveManagementDateKey(
-  record: Pick<GestionAuditRecord, 'clientCode' | 'timestamp' | 'date' | 'scheduledForDate' | 'dynamicValues'>,
+  record: Pick<
+    GestionAuditRecord,
+    'clientCode' | 'timestamp' | 'date' | 'scheduledForDate' | 'status' | 'dynamicValues'
+  >,
   lookup: AssignedAgendaLookup,
 ): string | null {
   const code = String(record.clientCode || '').trim().toUpperCase();
   const scheduledDate = getManagementScheduledDateKey(record);
   const activityDate = getRecordDateKey(record);
-  if (!code) return scheduledDate || activityDate;
+  if (!code) return activityDate || scheduledDate;
 
-  if (scheduledDate && lookup.assignedCodesByDate.get(scheduledDate)?.has(code)) {
-    return scheduledDate;
-  }
+  const isReschedule = record.status === 'Reprogramado'
+    || Boolean(record.dynamicValues?.rescheduleDate);
+
   if (activityDate && lookup.assignedCodesByDate.get(activityDate)?.has(code)) {
     return activityDate;
   }
 
-  const assignedDates = lookup.assignedDatesByCode.get(code);
-  if (assignedDates && assignedDates.length > 0) {
-    const anchorDate = activityDate || scheduledDate || '';
-    const upcoming = anchorDate
-      ? assignedDates.find((dateKey) => dateKey >= anchorDate)
-      : assignedDates[0];
-    return upcoming || assignedDates[assignedDates.length - 1];
+  if (scheduledDate && lookup.assignedCodesByDate.get(scheduledDate)?.has(code)) {
+    const isFutureScheduled = Boolean(activityDate && scheduledDate > activityDate);
+    if (!isFutureScheduled) return scheduledDate;
+    if (!isReschedule && lookup.regularAssignedDatesByCode.get(code)?.includes(scheduledDate)) {
+      return scheduledDate;
+    }
   }
 
-  return scheduledDate || activityDate;
+  if (
+    !isReschedule
+    && activityDate
+    && (!lookup.verifiedAssignedDates || lookup.verifiedAssignedDates.has(activityDate))
+  ) {
+    const regularDates = lookup.regularAssignedDatesByCode.get(code) || [];
+    const upcomingRegular = regularDates.find((dateKey) => dateKey > activityDate);
+    if (upcomingRegular) return upcomingRegular;
+  }
+
+  return activityDate || scheduledDate;
 }
 
 export function getPersistedManagementsForDate(

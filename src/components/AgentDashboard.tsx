@@ -1050,21 +1050,29 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         slot.turnNumber = index + 1;
       });
     });
-    const baseScheduleEntries: Array<readonly [string, Array<{ client: { code: string } }>]> = Object.entries(schedule)
+    const baseScheduleEntries: Array<
+      readonly [string, Array<{ client: { code: string }; callRoundLabel?: string }>]
+    > = Object.entries(schedule)
       .map(([dayKey, slots]) => [toDateKey(selectedYear, selectedMonth, Number(dayKey)), slots] as const);
+    const verifiedBaseDates = new Set<string>();
+    Object.keys(schedule).forEach((dayKey) => {
+      const dateKey = toDateKey(selectedYear, selectedMonth, Number(dayKey));
+      if (dateKey >= todayKey) verifiedBaseDates.add(dateKey);
+    });
     if (
       dailyAgendaSnapshot.agentId === agent.id
       && dailyAgendaSnapshot.dateKey.startsWith(selectedMonthKey)
       && dailyAgendaSnapshot.rows.length > 0
     ) {
+      verifiedBaseDates.add(dailyAgendaSnapshot.dateKey);
       baseScheduleEntries.push([
         dailyAgendaSnapshot.dateKey,
         dailyAgendaSnapshot.rows
           .filter((row) => row.outsideAgenda !== true)
-          .map((row) => ({ client: { code: row.clientCode } })),
+          .map((row) => ({ client: { code: row.clientCode }, callRoundLabel: row.callRoundLabel })),
       ]);
     }
-    const baseAgendaLookup = buildAssignedAgendaLookup(baseScheduleEntries);
+    const baseAgendaLookup = buildAssignedAgendaLookup(baseScheduleEntries, verifiedBaseDates);
     const completedCodesByDate = new Map<string, Set<string>>();
     agentAuditRecords.forEach((record) => {
       if (!isPersistedManagement(record)) return;
@@ -1417,11 +1425,23 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
   const effectiveAgendaLookup = useMemo(() => {
     const entries: Array<readonly [string, ScheduledCallSlot[]]> = [];
+    const verifiedDates = new Set<string>();
     effectiveDaySlotsByNumber.forEach((slots, dayNumber) => {
-      entries.push([toDateKey(selectedYear, selectedMonth, dayNumber), slots]);
+      const dateKey = toDateKey(selectedYear, selectedMonth, dayNumber);
+      entries.push([dateKey, slots]);
+      if (
+        dateKey >= todayKey
+        || (
+          dailyAgendaSnapshot.agentId === agent.id
+          && dailyAgendaSnapshot.dateKey === dateKey
+          && dailyAgendaSnapshot.rows.length > 0
+        )
+      ) {
+        verifiedDates.add(dateKey);
+      }
     });
-    return buildAssignedAgendaLookup(entries);
-  }, [effectiveDaySlotsByNumber, selectedYear, selectedMonth]);
+    return buildAssignedAgendaLookup(entries, verifiedDates);
+  }, [effectiveDaySlotsByNumber, selectedYear, selectedMonth, todayKey, dailyAgendaSnapshot, agent.id]);
 
   const managementByClientDate = useMemo(() => {
     const map = new Map<string, GestionAuditRecord>();
@@ -2661,16 +2681,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                     <span className="text-[10px] font-mono opacity-80">
                       {day.dateStr}
                     </span>
-
-                    <div className="mt-1 pt-1 border-t border-white/10 w-full flex items-center justify-center gap-1 text-[9px] font-bold font-mono">
-                      {hasCritical && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-red-400" title="Contiene clientes críticos" />
-                      )}
-                      <span>{monthlyStateLoaded ? `${day.pendingCount} pend.` : '—'}</span>
-                      {monthlyStateLoaded && day.managedCount > 0 && (
-                        <span className="text-emerald-300">· {day.managedCount} gest.</span>
-                      )}
-                    </div>
                   </button>
                 );
               })}
