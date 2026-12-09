@@ -618,19 +618,34 @@ test('calculates compliance from valid and non-valid calls, excluding pending ca
   }), null);
 });
 
-test('matches persisted managements recorded on an assigned day even when scheduledForDate was stale', () => {
+test('matches persisted managements recorded on an assigned day even when scheduledForDate points to another assigned day', () => {
   const dec7Clients = ['CL003304', 'CL003475', 'CL003573', 'CL003580'].map(makeClient);
   const dec7Slots = dec7Clients.map((client, index) => makeSlot(client, index + 1));
-  const lookup = buildAssignedAgendaLookup([
-    ['2026-12-07', dec7Slots],
-  ]);
+  // Even when the same clients also appear on Dec 8 / Dec 17 in the monthly plan,
+  // a management actually recorded on Dec 7 for a Dec 7 assigned slot belongs to Dec 7.
+  const dec8Slots = dec7Clients.map((client, index) => ({
+    ...makeSlot(client, index + 1),
+    scheduledDay: 8,
+    callRoundLabel: 'Reprogramación programada',
+  }));
+  const dec17Slots = dec7Clients.map((client, index) => ({
+    ...makeSlot(client, index + 1),
+    scheduledDay: 17,
+  }));
+  const lookup = buildAssignedAgendaLookup(
+    [
+      ['2026-12-07', dec7Slots],
+      ['2026-12-08', dec8Slots],
+      ['2026-12-17', dec17Slots],
+    ],
+    ['2026-12-07', '2026-12-08', '2026-12-17'],
+  );
 
-  // Recorded on Dec 7 afternoon in El Salvador (22:39..23:08 UTC), but saved with another scheduledForDate
   const records = [
     makeRecord('CL003304', '2026-12-07T22:39:33.619Z', { scheduledForDate: '2026-12-08', status: 'Reprogramado' }),
-    makeRecord('CL003475', '2026-12-07T22:49:53.810Z', { scheduledForDate: '2026-12-09' }),
-    makeRecord('CL003573', '2026-12-07T23:05:21.773Z', { scheduledForDate: '2026-12-10', status: 'Reprogramado' }),
-    makeRecord('CL003580', '2026-12-07T23:08:18.787Z', { scheduledForDate: '2026-12-11' }),
+    makeRecord('CL003475', '2026-12-07T22:49:53.810Z', { scheduledForDate: '2026-12-08' }),
+    makeRecord('CL003573', '2026-12-07T23:05:21.773Z', { scheduledForDate: '2026-12-17', status: 'Reprogramado' }),
+    makeRecord('CL003580', '2026-12-07T23:08:18.787Z', { scheduledForDate: '2026-12-17' }),
   ];
 
   const dec7Records = getPersistedManagementsForDate(records, '2026-12-07', lookup);
@@ -640,6 +655,35 @@ test('matches persisted managements recorded on an assigned day even when schedu
   const counts = getDailyAgendaDisplayCounts(displayed);
   assert.deepEqual(counts, { managedCount: 4, pendingCount: 0 });
   assert.equal(displayed.some((slot) => slot.outsideAgenda), false);
+});
+
+test('never leaks a prior day reschedule management onto the next day follow-up slot', () => {
+  const client = makeClient('CL003510');
+  const dec8Slot = {
+    ...makeSlot(client, 9),
+    scheduledDay: 8,
+    callRoundLabel: 'Reprogramación programada',
+  };
+  // Simulates viewing Dec 8 when Dec 7's snapshot is not loaded (only Dec 8 is verified).
+  const lookup = buildAssignedAgendaLookup(
+    [['2026-12-08', [dec8Slot]]],
+    ['2026-12-08'],
+  );
+
+  const dec7Reschedule = makeRecord('CL003510', '2026-12-07T21:01:14.000Z', {
+    scheduledForDate: '2026-12-07',
+    status: 'Reprogramado',
+    dynamicValues: {
+      scheduledForDate: '2026-12-07',
+      rescheduleDate: '2026-12-08',
+    },
+  });
+
+  const dec8Records = getPersistedManagementsForDate([dec7Reschedule], '2026-12-08', lookup);
+  assert.equal(dec8Records.length, 0);
+
+  const dec8Displayed = buildDailyAgendaDisplaySlots([dec8Slot], dec8Records, [client], 8);
+  assert.deepEqual(getDailyAgendaDisplayCounts(dec8Displayed), { managedCount: 0, pendingCount: 1 });
 });
 
 test('routes early managements saved with today date onto their originally assigned agenda day', () => {
