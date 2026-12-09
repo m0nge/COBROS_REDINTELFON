@@ -101,7 +101,7 @@ test('keeps managed rows in their assigned order within the 40-call day', () => 
   assert.equal(displayed[0].client.scheduledDay, 4);
 });
 
-test('matches saved managements to the day they were recorded, not a later reschedule date', () => {
+test('counts an early management on its originally assigned agenda day', () => {
   const assignedClients = Array.from({ length: 40 }, (_, index) => makeClient(`CL${index + 1}`));
   const completedRecords = [1, 2, 3, 4].map((index) =>
     makeRecord(`CL${index}`, `2026-12-07T22:${String(39 + index).padStart(2, '0')}:33.619Z`, {
@@ -110,18 +110,23 @@ test('matches saved managements to the day they were recorded, not a later resch
     })
   );
 
-  const todaysRecords = getPersistedManagementsForDate(
+  const managementsOnCreationDay = getPersistedManagementsForDate(
     completedRecords,
     '2026-12-07',
   );
+  const managementsOnAssignedDay = getPersistedManagementsForDate(
+    completedRecords,
+    '2026-12-08',
+  );
   const displayed = buildDailyAgendaDisplaySlots(
     assignedClients.map((client, index) => makeSlot(client, index + 1)),
-    todaysRecords,
+    managementsOnAssignedDay,
     assignedClients,
-    7,
+    8,
   );
 
-  assert.equal(todaysRecords.length, 4);
+  assert.equal(managementsOnCreationDay.length, 0);
+  assert.equal(managementsOnAssignedDay.length, 4);
   assert.equal(displayed.filter((slot) => slot.management).length, 4);
   assert.deepEqual(getDailyAgendaManagementBreakdown(displayed), {
     assigned: 40,
@@ -136,7 +141,7 @@ test('uses the saved daily assignment snapshot for the selected calendar count',
     ...makeClient(`CL${index + 1}`),
     daysArrears: index + 1,
   }));
-  const rows = clients.map((client, index) => ({
+  const rows = clients.slice(0, 37).map((client, index) => ({
     turnNumber: index + 1,
     clientCode: client.code,
     clientName: client.name,
@@ -151,14 +156,19 @@ test('uses the saved daily assignment snapshot for the selected calendar count',
   }));
   const restored = restoreDailyAgendaSlotsFromSnapshot(
     rows,
-    clients.slice(0, 12).map((client, index) => makeSlot(client, index + 1)),
+    clients.map((client, index) => makeSlot(client, index + 1)),
     clients,
     7,
     'SV',
-    { target: 40 },
+    { target: 40, completeToTarget: true },
   );
 
   assert.equal(restored.length, 40);
+  assert.deepEqual(restored.slice(37).map((slot) => slot.client.code), [
+    'CL38',
+    'CL39',
+    'CL40',
+  ]);
 });
 
 test('out-of-agenda managements remain visible without counting toward the 40 assignments', () => {
@@ -207,7 +217,7 @@ test('keeps the assigned list and turn order when an unconfirmed save is absent 
   }));
   const changedPlan = [makeSlot(clients[2], 1), makeSlot(clients[1], 2)];
   const restored = restoreDailyAgendaSlotsFromSnapshot(
-    rows, changedPlan, clients, 4, 'SV', { target: 2, repairCurrentDay: true },
+    rows, changedPlan, clients, 4, 'SV', { target: 2, completeToTarget: true },
   );
   const displayed = buildDailyAgendaDisplaySlots(restored, [], clients, 4);
 
@@ -255,7 +265,7 @@ test('removes managed current clients from restored assignments but keeps them a
     [...eligibleClients, currentClient],
     4,
     'SV',
-    { target: 40, repairCurrentDay: true },
+    { target: 40, completeToTarget: true },
   );
   const displayed = buildDailyAgendaDisplaySlots(
     restored,
@@ -270,7 +280,7 @@ test('removes managed current clients from restored assignments but keeps them a
   assert.equal(getDailyAgendaManagementBreakdown(displayed).assigned, 40);
 });
 
-test('repairs today to 40 overdue clients and leaves a saved past day unchanged', () => {
+test('repairs current snapshots to 40 while leaving past snapshots unchanged', () => {
   const eligibleClients = Array.from({ length: 40 }, (_, index) => ({
     ...makeClient(`MORA${String(index + 1).padStart(2, '0')}`),
     daysArrears: index + 1,
@@ -311,7 +321,7 @@ test('repairs today to 40 overdue clients and leaves a saved past day unchanged'
     eligibleClients,
     4,
     'SV',
-    { target: 40, repairCurrentDay: true },
+    { target: 40, completeToTarget: true },
   );
   assert.equal(repairedToday.length, 40);
   assert.equal(new Set(repairedToday.map((slot) => slot.client.code)).size, 40);
@@ -352,7 +362,7 @@ test('caps a previously saved historical agenda snapshot at the 40-client quota'
     clients,
     7,
     'SV',
-    { target: 40, repairCurrentDay: false },
+    { target: 40 },
   );
 
   assert.equal(restored.length, 40);

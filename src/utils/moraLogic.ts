@@ -364,18 +364,14 @@ export function buildWorkloadSchedule1To21(
       (b.totalDebt || 0) - (a.totalDebt || 0) ||
       a.code.trim().toUpperCase().localeCompare(b.code.trim().toUpperCase()),
   );
+  const previousCallsByCode = new Map<string, number>();
   for (const d of businessDays) {
-    let currentSlots = schedule[d];
+    const currentSlots = schedule[d];
     const alreadyScheduledToday = new Set(currentSlots.map((slot) => slot.client.code));
-    const followUpCandidates = allScheduledClients.filter(
-      (client) => !alreadyScheduledToday.has(client.code),
-    );
-    while (currentSlots.length < clientsPerDay && followUpCandidates.length > 0) {
-      const client = followUpCandidates.shift()!;
-      const previousCalls = Object.entries(schedule)
-        .filter(([scheduledDay]) => Number(scheduledDay) < d)
-        .flatMap(([, slots]) => slots)
-        .filter((slot) => slot.client.code === client.code).length;
+    for (const client of allScheduledClients) {
+      if (currentSlots.length >= clientsPerDay) break;
+      if (alreadyScheduledToday.has(client.code)) continue;
+      const previousCalls = previousCallsByCode.get(client.code) || 0;
 
       if (previousCalls === 0) {
         // If this client had a first call later in the plan, move that first call here
@@ -413,6 +409,12 @@ export function buildWorkloadSchedule1To21(
       turnNumber: idx + 1,
       timeSlot: BUSINESS_HOURS_SLOTS[idx % BUSINESS_HOURS_SLOTS.length],
     }));
+    schedule[d].forEach((slot) => {
+      previousCallsByCode.set(
+        slot.client.code,
+        (previousCallsByCode.get(slot.client.code) || 0) + 1,
+      );
+    });
   }
 
   return schedule;

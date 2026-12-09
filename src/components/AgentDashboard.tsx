@@ -55,7 +55,6 @@ import {
   getElSalvadorDateKey,
   getElSalvadorDateParts,
   getManagementScheduledDateKey,
-  getManagementActivityDateKey,
   getRecordDateKey,
   isCountableManagement,
   isComplianceEligibleManagement,
@@ -738,9 +737,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const latestManagementByClient = new Map<string, GestionAuditRecord>();
   const managementByClientDate = new Map<string, GestionAuditRecord>();
   agentAuditRecords.forEach((record) => {
-    const activityDate = getManagementActivityDateKey(record);
-    if (!activityDate) return;
-    const key = `${record.country}:${record.clientCode.trim().toUpperCase()}:${activityDate}`;
+    const assignedDate = getManagementScheduledDateKey(record);
+    if (!assignedDate) return;
+    const key = `${record.country}:${record.clientCode.trim().toUpperCase()}:${assignedDate}`;
     const existing = managementByClientDate.get(key);
     const recordTimestamp = Date.parse(record.timestamp || '') || 0;
     const existingTimestamp = Date.parse(existing?.timestamp || '') || 0;
@@ -1403,7 +1402,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           currentCountry,
           {
             target: dailyQuota,
-            repairCurrentDay: dateKey === todayKey,
+            completeToTarget: dateKey >= todayKey,
           },
         )
         : plannedSlots;
@@ -1551,7 +1550,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         currentCountry,
         {
           target: dailyQuota,
-          repairCurrentDay: selectedDayKey === todayKey,
+          completeToTarget: selectedDayKey >= todayKey,
         },
       )
       : activeDayPlan?.slots || [],

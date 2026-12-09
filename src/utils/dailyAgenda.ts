@@ -702,34 +702,25 @@ export function selectDailyAgendaRefillCandidates<T extends DailyAgendaCandidate
   candidates: T[],
   options: DailyAgendaRefillOptions,
 ): T[] {
-  const selected: T[] = [];
-  const selectedCodes = new Set(options.currentCodes);
-  const callCounts = new Map(options.plannedCallCounts);
+  const selectedCodes = options.currentCodes;
   const remainingSlots = Math.max(0, options.target - selectedCodes.size);
+  if (remainingSlots === 0) return [];
 
-  while (selected.length < remainingSlots) {
-    const candidate = candidates
-      .filter((client) => {
-        const explicitDate = options.explicitDateByCode.get(client.code);
-        return !selectedCodes.has(client.code)
-          && !options.unavailableCodes.has(client.code)
-          && !options.completedDailySlotKeys.has(`${options.dateKey}:${client.code}`)
-          && (!explicitDate || explicitDate === options.dateKey);
-      })
-      .sort((left, right) =>
-        Number(options.priorityCodes?.has(right.code) || false)
-          - Number(options.priorityCodes?.has(left.code) || false)
-        || (callCounts.get(left.code) || 0) - (callCounts.get(right.code) || 0)
-        || (options.priorityIndex.get(left.code) || 0) - (options.priorityIndex.get(right.code) || 0)
-      )[0];
-    if (!candidate) break;
-
-    selected.push(candidate);
-    selectedCodes.add(candidate.code);
-    callCounts.set(candidate.code, (callCounts.get(candidate.code) || 0) + 1);
-  }
-
-  return selected;
+  return candidates
+    .filter((client) => {
+      const explicitDate = options.explicitDateByCode.get(client.code);
+      return !selectedCodes.has(client.code)
+        && !options.unavailableCodes.has(client.code)
+        && !options.completedDailySlotKeys.has(`${options.dateKey}:${client.code}`)
+        && (!explicitDate || explicitDate === options.dateKey);
+    })
+    .sort((left, right) =>
+      Number(options.priorityCodes?.has(right.code) || false)
+        - Number(options.priorityCodes?.has(left.code) || false)
+      || (options.plannedCallCounts.get(left.code) || 0) - (options.plannedCallCounts.get(right.code) || 0)
+      || (options.priorityIndex.get(left.code) || 0) - (options.priorityIndex.get(right.code) || 0)
+    )
+    .slice(0, remainingSlots);
 }
 
 export interface DailyAgendaCompositionClient {

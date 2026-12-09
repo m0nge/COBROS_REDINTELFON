@@ -5,7 +5,7 @@ import {
   type ScheduledCallSlot,
 } from './moraLogic';
 import {
-  getManagementActivityDateKey,
+  getManagementScheduledDateKey,
   isComplianceEligibleManagement,
   isPersistedManagement,
 } from './gestionDates';
@@ -22,7 +22,7 @@ export function getPersistedManagementsForDate(
   dateKey: string,
 ): GestionAuditRecord[] {
   return records.filter((record) =>
-    isPersistedManagement(record) && getManagementActivityDateKey(record) === dateKey
+    isPersistedManagement(record) && getManagementScheduledDateKey(record) === dateKey
   );
 }
 
@@ -204,7 +204,7 @@ export function restoreDailyAgendaSlotsFromSnapshot(
   country: Client['country'],
   options: {
     target?: number;
-    repairCurrentDay?: boolean;
+    completeToTarget?: boolean;
   } = {},
 ): ScheduledCallSlot[] {
   const normalizeCode = (value: string) => value.trim().toUpperCase();
@@ -276,7 +276,7 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     seenCodes.add(code);
   }
 
-  if (options.repairCurrentDay && options.target !== undefined) {
+  if (options.completeToTarget && options.target !== undefined) {
     for (const slot of plannedSlots) {
       if (restored.length >= options.target) break;
       const code = normalizeCode(slot.client.code);
