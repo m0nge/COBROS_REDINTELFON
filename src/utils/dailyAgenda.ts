@@ -212,11 +212,21 @@ export function buildFutureAgendaUnavailableCodes(
   monthlyResolvedCodes: Iterable<string>,
   managementRecords: Iterable<FutureAgendaManagementRecord>,
   monthKey: string,
+  clients?: Iterable<{ code: string; debtVerified?: boolean; totalDebt?: number | null }>,
 ): Set<string> {
   const unavailableCodes = new Set(
     [...monthlyResolvedCodes]
       .map((code) => String(code || '').trim().toUpperCase())
       .filter(Boolean),
+  );
+  const owingCodes = new Set(
+    [...(clients || [])]
+      .filter((client) =>
+        client.debtVerified === true
+        && Number.isFinite(Number(client.totalDebt))
+        && Number(client.totalDebt) > 0
+      )
+      .map((client) => String(client.code || '').trim().toUpperCase()),
   );
 
   for (const record of managementRecords) {
@@ -235,7 +245,9 @@ export function buildFutureAgendaUnavailableCodes(
     if (!isPayment || (!isPaidInSelectedMonth && !isPaidInImmediatelyPreviousMonth)) continue;
 
     const code = String(record.clientCode || '').trim().toUpperCase();
-    if (code) unavailableCodes.add(code);
+    if (!code) continue;
+    if (!isPaidInSelectedMonth && isPaidInImmediatelyPreviousMonth && owingCodes.has(code)) continue;
+    unavailableCodes.add(code);
   }
 
   return unavailableCodes;

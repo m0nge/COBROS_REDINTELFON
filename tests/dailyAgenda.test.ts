@@ -1046,3 +1046,53 @@ test('a month marked resolved stays available while SAN still shows a positive b
   assert.equal(counts.excludedPaid, 0);
   assert.equal(counts.mora, 45);
 });
+
+test('a previous-month payment does not block a client with verified positive balance and mora in the current month', () => {
+  const moraClients = Array.from({ length: 45 }, (_, index) => ({
+    code: `MORA${String(index + 1).padStart(2, '0')}`,
+    daysArrears: 30 - (index % 20),
+    debtVerified: true,
+    totalDebt: 250,
+    hasManager: true,
+  }));
+  const novemberPayments = moraClients.slice(0, 20).map((client) => ({
+    clientCode: client.code,
+    agreement: 'Pago realizado',
+    paymentOutcome: 'payment_received',
+    periodMonth: '2026-11',
+    assignedDate: '2026-11-25',
+    countable: true,
+  }));
+  const decemberPayment = {
+    clientCode: 'MORA01',
+    agreement: 'Pago realizado',
+    paymentOutcome: 'payment_received',
+    periodMonth: '2026-12',
+    assignedDate: '2026-12-03',
+    countable: true,
+  };
+
+  const effectivePreviousMonthPaid = keepResolvedCodesWithoutOutstandingBalance(
+    novemberPayments.map((record) => record.clientCode),
+    moraClients,
+  );
+  const unavailable = buildFutureAgendaUnavailableCodes(
+    effectivePreviousMonthPaid,
+    [...novemberPayments, decemberPayment],
+    '2026-12',
+    moraClients,
+  );
+
+  // Only the December payment remains blocked; November-paid clients with current verified SAN debt stay eligible.
+  assert.deepEqual([...unavailable], ['MORA01']);
+
+  const { selected, counts } = composeDailyAgenda(moraClients, {
+    target: 40,
+    overduePromiseCodes: [],
+    dueRescheduleCodes: [],
+    unavailableCodes: unavailable,
+  });
+  assert.equal(selected.length, 40);
+  assert.equal(counts.shortfall, 0);
+  assert.equal(counts.excludedPaid, 1);
+});
