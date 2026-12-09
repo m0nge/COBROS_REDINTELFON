@@ -4,6 +4,7 @@ import type { Client, GestionAuditRecord } from '../src/types.ts';
 import type { ScheduledCallSlot } from '../src/utils/moraLogic.ts';
 import { isPersistedManagement } from '../src/utils/gestionDates.ts';
 import {
+  buildAssignedAgendaLookup,
   buildDailyAgendaDisplaySlots,
   getPersistedManagementsForDate,
   getDailyAgendaDisplayCounts,
@@ -615,4 +616,61 @@ test('calculates compliance from valid and non-valid calls, excluding pending ca
     valid: 0,
     notValid: 0,
   }), null);
+});
+
+test('matches persisted managements recorded on an assigned day even when scheduledForDate was stale', () => {
+  const dec7Clients = ['CL003304', 'CL003475', 'CL003573', 'CL003580'].map(makeClient);
+  const dec7Slots = dec7Clients.map((client, index) => makeSlot(client, index + 1));
+  const lookup = buildAssignedAgendaLookup([
+    ['2026-12-07', dec7Slots],
+  ]);
+
+  // Recorded on Dec 7 afternoon in El Salvador (22:39..23:08 UTC), but saved with another scheduledForDate
+  const records = [
+    makeRecord('CL003304', '2026-12-07T22:39:33.619Z', { scheduledForDate: '2026-12-08', status: 'Reprogramado' }),
+    makeRecord('CL003475', '2026-12-07T22:49:53.810Z', { scheduledForDate: '2026-12-09' }),
+    makeRecord('CL003573', '2026-12-07T23:05:21.773Z', { scheduledForDate: '2026-12-10', status: 'Reprogramado' }),
+    makeRecord('CL003580', '2026-12-07T23:08:18.787Z', { scheduledForDate: '2026-12-11' }),
+  ];
+
+  const dec7Records = getPersistedManagementsForDate(records, '2026-12-07', lookup);
+  assert.deepEqual(dec7Records.map((r) => r.clientCode), ['CL003304', 'CL003475', 'CL003573', 'CL003580']);
+
+  const displayed = buildDailyAgendaDisplaySlots(dec7Slots, dec7Records, dec7Clients, 7);
+  const counts = getDailyAgendaDisplayCounts(displayed);
+  assert.deepEqual(counts, { managedCount: 4, pendingCount: 0 });
+  assert.equal(displayed.some((slot) => slot.outsideAgenda), false);
+});
+
+test('routes early managements saved with today date onto their originally assigned agenda day', () => {
+  const dec7Client = makeClient('CL003304');
+  const dec14Clients = ['CL003259', 'CL000002', 'CL003429'].map(makeClient);
+  const dec7Slots = [makeSlot(dec7Client, 1)];
+  const dec14Slots = dec14Clients.map((client, index) => makeSlot(client, index + 1));
+  const lookup = buildAssignedAgendaLookup([
+    ['2026-12-07', dec7Slots],
+    ['2026-12-14', dec14Slots],
+  ]);
+
+  // Worked ahead on Dec 7 with scheduledForDate mistakenly saved as 2026-12-07
+  const records = [
+    makeRecord('CL003304', '2026-12-07T15:00:00.000Z', { scheduledForDate: '2026-12-07' }),
+    makeRecord('CL003259', '2026-12-07T14:58:49.000Z', { scheduledForDate: '2026-12-07' }),
+    makeRecord('CL000002', '2026-12-07T15:00:42.000Z', { scheduledForDate: '2026-12-07' }),
+    makeRecord('CL003429', '2026-12-07T15:05:53.000Z', { scheduledForDate: '2026-12-07' }),
+  ];
+
+  const dec7Records = getPersistedManagementsForDate(records, '2026-12-07', lookup);
+  assert.deepEqual(dec7Records.map((r) => r.clientCode), ['CL003304']);
+  const dec7Displayed = buildDailyAgendaDisplaySlots(dec7Slots, dec7Records, [dec7Client, ...dec14Clients], 7);
+  assert.equal(dec7Displayed.length, 1);
+  assert.equal(dec7Displayed.some((slot) => slot.outsideAgenda), false);
+
+  const dec14Records = getPersistedManagementsForDate(records, '2026-12-14', lookup);
+  assert.deepEqual(dec14Records.map((r) => r.clientCode), ['CL003259', 'CL000002', 'CL003429']);
+  const dec14Displayed = buildDailyAgendaDisplaySlots(dec14Slots, dec14Records, [dec7Client, ...dec14Clients], 14);
+  const dec14Breakdown = getDailyAgendaManagementBreakdown(dec14Displayed);
+  assert.equal(dec14Breakdown.assigned, 3);
+  assert.equal(dec14Breakdown.notManaged, 0);
+  assert.equal(getManagementCompliancePercent(dec14Breakdown), 100);
 });

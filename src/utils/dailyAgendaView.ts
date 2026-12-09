@@ -6,6 +6,7 @@ import {
 } from './moraLogic';
 import {
   getManagementScheduledDateKey,
+  getRecordDateKey,
   isComplianceEligibleManagement,
   isPersistedManagement,
 } from './gestionDates';
@@ -17,13 +18,90 @@ export interface DailyAgendaDisplaySlot extends ScheduledCallSlot {
   outsideAgenda?: boolean;
 }
 
+export interface AssignedAgendaLookup {
+  assignedCodesByDate: Map<string, Set<string>>;
+  assignedDatesByCode: Map<string, string[]>;
+}
+
+export function buildAssignedAgendaLookup(
+  slotsByDate: Iterable<readonly [string, Iterable<{ client: { code: string } }>]>,
+): AssignedAgendaLookup {
+  const assignedCodesByDate = new Map<string, Set<string>>();
+  const dateSetsByCode = new Map<string, Set<string>>();
+
+  for (const [dateKey, slots] of slotsByDate) {
+    if (!dateKey) continue;
+    const codes = assignedCodesByDate.get(dateKey) || new Set<string>();
+    for (const slot of slots) {
+      const code = String(slot.client.code || '').trim().toUpperCase();
+      if (!code) continue;
+      codes.add(code);
+      const dates = dateSetsByCode.get(code) || new Set<string>();
+      dates.add(dateKey);
+      dateSetsByCode.set(code, dates);
+    }
+    assignedCodesByDate.set(dateKey, codes);
+  }
+
+  const assignedDatesByCode = new Map<string, string[]>();
+  dateSetsByCode.forEach((dates, code) => {
+    assignedDatesByCode.set(code, [...dates].sort());
+  });
+  return { assignedCodesByDate, assignedDatesByCode };
+}
+
+/**
+ * Resolves which agenda date owns a persisted management record:
+ * 1. If the client is assigned on its scheduled date, keep that date.
+ * 2. Else if the client is assigned on the date the management was actually
+ *    recorded (created_at in El Salvador), attach it to that assigned day so
+ *    completed work never remains "Pendiente" due to a stale scheduledForDate.
+ * 3. Else if the client is assigned on another day in the same month's agenda
+ *    (e.g. an advance management from Mi Cartera), route it to that assigned
+ *    day (preferring the earliest assigned day >= activity date) instead of
+ *    dumping it as "Fuera de agenda" on the day it was entered.
+ * 4. Otherwise fall back to scheduledDate || activityDate.
+ */
+export function resolveEffectiveManagementDateKey(
+  record: Pick<GestionAuditRecord, 'clientCode' | 'timestamp' | 'date' | 'scheduledForDate' | 'dynamicValues'>,
+  lookup: AssignedAgendaLookup,
+): string | null {
+  const code = String(record.clientCode || '').trim().toUpperCase();
+  const scheduledDate = getManagementScheduledDateKey(record);
+  const activityDate = getRecordDateKey(record);
+  if (!code) return scheduledDate || activityDate;
+
+  if (scheduledDate && lookup.assignedCodesByDate.get(scheduledDate)?.has(code)) {
+    return scheduledDate;
+  }
+  if (activityDate && lookup.assignedCodesByDate.get(activityDate)?.has(code)) {
+    return activityDate;
+  }
+
+  const assignedDates = lookup.assignedDatesByCode.get(code);
+  if (assignedDates && assignedDates.length > 0) {
+    const anchorDate = activityDate || scheduledDate || '';
+    const upcoming = anchorDate
+      ? assignedDates.find((dateKey) => dateKey >= anchorDate)
+      : assignedDates[0];
+    return upcoming || assignedDates[assignedDates.length - 1];
+  }
+
+  return scheduledDate || activityDate;
+}
+
 export function getPersistedManagementsForDate(
   records: GestionAuditRecord[],
   dateKey: string,
+  lookup?: AssignedAgendaLookup,
 ): GestionAuditRecord[] {
-  return records.filter((record) =>
-    isPersistedManagement(record) && getManagementScheduledDateKey(record) === dateKey
-  );
+  return records.filter((record) => {
+    if (!isPersistedManagement(record)) return false;
+    const effectiveDate = lookup
+      ? resolveEffectiveManagementDateKey(record, lookup)
+      : getManagementScheduledDateKey(record);
+    return effectiveDate === dateKey;
+  });
 }
 
 export function getDailyAgendaDisplayCounts(slots: DailyAgendaDisplaySlot[]) {
