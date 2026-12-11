@@ -934,6 +934,163 @@ export async function scanAssignedPortfolioBalances(
   return { month, assignedClients: groups.length, checked, resolved, pending, unavailable, moraUpdated };
 }
 
+/**
+ * Automatically verifies overdue unverified payment promises (deadline before
+ * today in El Salvador time) against SAN for a scoped set of client codes.
+ * Marks paid promises as resolved and unpaid ones as `unpaid` so they return
+ * to today's daily agenda as priority follow-ups without requiring manual sync.
+ */
+export async function verifyDuePromisesForClients(
+  country: Country,
+  clientCodes: Iterable<string>,
+  todayKey = elSalvadorTodayKey(),
+): Promise<{ checked: number; paid: number; unpaid: number; unavailable: number }> {
+  const normalizedCodes = [...new Set(
+    [...clientCodes]
+      .map((code) => String(code || '').trim().toUpperCase())
+      .filter(Boolean),
+  )];
+  if (normalizedCodes.length === 0) {
+    return { checked: 0, paid: 0, unpaid: 0, unavailable: 0 };
+  }
+
+  const agreementRows: PromiseRecord[] = [];
+  for (let index = 0; index < normalizedCodes.length; index += 100) {
+    const chunk = normalizedCodes.slice(index, index + 100);
+    const params = new URLSearchParams({
+      select: 'id,cliente_id,acuerdo,monto_comprometido,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais)',
+      contacto_exitoso: 'eq.Si',
+      validacion_exitosa: 'eq.true',
+      acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
+      fecha_limite_pago: `lt.${todayKey}`,
+      'clientes.pais': `eq.${country}`,
+      'clientes.codigo': `in.(${chunk.join(',')})`,
+      order: 'created_at.desc,id.desc',
+    });
+    const page = await getAllRows(`bitacora_gestiones?${params.toString()}`);
+    agreementRows.push(...(page as PromiseRecord[]));
+  }
+
+  const unverifiedDuePromises = latestPromiseRows(agreementRows).filter((row) => {
+    const promiseDate = String(row.fecha_limite_pago || '').slice(0, 10);
+    if (!isPromiseVerificationDue(promiseDate, todayKey)) return false;
+    const status = String(row.valores_dinamicos?.promiseVerificationStatus || '');
+    return status !== 'paid' && status !== 'unpaid';
+  });
+  if (unverifiedDuePromises.length === 0) {
+    return { checked: 0, paid: 0, unpaid: 0, unavailable: 0 };
+  }
+
+  const groups = groupPromises(unverifiedDuePromises);
+  let checked = 0;
+  let paid = 0;
+  let unpaid = 0;
+  let unavailable = 0;
+  const stateRows: Array<Record<string, unknown>> = [];
+  const promiseChecks: Array<{
+    promise: PromiseRecord;
+    status: 'paid' | 'unpaid';
+    amount: number;
+    verifiedAt: string;
+  }> = [];
+
+  await mapWithConcurrency(groups, SAN_CONCURRENCY, async (group) => {
+    const invoices = await getInvoices(group.country, group.clientCode);
+    checked += 1;
+    if (!invoices) {
+      unavailable += 1;
+      return;
+    }
+
+    const snapshot = summarizeSanPortfolioInvoices(invoices, todayKey);
+    const verifiedAt = new Date().toISOString();
+    if (snapshot) {
+      try {
+        await supabaseRestRequest(
+          `clientes?pais=eq.${encodeURIComponent(group.country)}&codigo=eq.${encodeURIComponent(group.clientCode)}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              total_deuda: snapshot.totalDebt,
+              dias_mora: snapshot.daysArrears,
+              rango_mora: snapshot.moraRange,
+              updated_at: verifiedAt,
+            }),
+          },
+        );
+      } catch {
+        // Keep verifying the promise even if the client snapshot patch fails.
+      }
+    }
+
+    for (const month of group.periods.keys()) {
+      const invoiceMonth = getPreviousInvoiceMonth(month);
+      const monthCheck = verifySanPromiseInvoicesForMonth(invoices, invoiceMonth, todayKey);
+      if (monthCheck.status === 'not_due') continue;
+      if (monthCheck.status === 'unknown' || !group.latestPromise) {
+        unavailable += 1;
+        continue;
+      }
+      promiseChecks.push({
+        promise: group.latestPromise,
+        status: monthCheck.status,
+        amount: monthCheck.amount,
+        verifiedAt,
+      });
+      if (monthCheck.status === 'unpaid') {
+        unpaid += 1;
+        stateRows.push({
+          pais: group.country,
+          codigo_cliente: group.clientCode,
+          mes_periodo: month,
+          estado: 'Pendiente',
+          monto_recuperado: 0,
+          verificado_en: verifiedAt,
+          updated_at: verifiedAt,
+        });
+      } else {
+        paid += 1;
+        stateRows.push({
+          pais: group.country,
+          codigo_cliente: group.clientCode,
+          mes_periodo: month,
+          estado: 'Resuelto',
+          monto_recuperado: monthCheck.amount,
+          verificado_en: verifiedAt,
+          updated_at: verifiedAt,
+        });
+      }
+    }
+  });
+
+  for (let index = 0; index < stateRows.length; index += 100) {
+    await supabaseRestRequest(
+      'estado_cartera_mensual?on_conflict=pais,codigo_cliente,mes_periodo',
+      {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(stateRows.slice(index, index + 100)),
+      },
+    );
+  }
+
+  await mapWithConcurrency(promiseChecks, 8, async (check) => {
+    try {
+      await persistPromiseVerification(
+        check.promise,
+        check.status,
+        check.verifiedAt,
+        check.status === 'paid' ? check.amount : 0,
+      );
+    } catch {
+      unavailable += 1;
+    }
+  });
+
+  return { checked, paid, unpaid, unavailable };
+}
+
 export async function runPaymentReconciliation(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
   if (String(req.method || '').toUpperCase() !== 'GET') {

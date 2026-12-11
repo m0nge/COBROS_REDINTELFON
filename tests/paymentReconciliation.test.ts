@@ -10,6 +10,7 @@ import {
   summarizeSanPortfolioInvoices,
   verifySanPromiseInvoicesForMonth,
   verifySanInvoicesForMonth,
+  verifyDuePromisesForClients,
   runPaymentReconciliation,
 } from '../server/paymentReconciliation.ts';
 
@@ -508,4 +509,89 @@ test('an invoice without issue date does not stop the month check for other invo
     { estado: 'PENDIENTE', valordoc: '50.00', fechavence: '2026-11-20' },
     { estado: 'PENDIENTE', valordoc: '20.00', fechaEmision: '2026-12-01' },
   ], '2026-12'), { status: 'unpaid', amount: 0 });
+});
+
+test('verifyDuePromisesForClients automatically marks expired unpaid promises as unpaid and updates live mora', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const originalSanApiKey = process.env.SAN_API_KEY;
+  process.env.SUPABASE_URL = 'https://supabase.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test-only';
+  process.env.SAN_API_KEY = 'san-key-test-only';
+
+  const writes: Array<{ url: URL; method: string; body: any }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (method !== 'GET') {
+      writes.push({
+        url,
+        method,
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return Response.json([]);
+    }
+    if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      return Response.json([
+        {
+          id: 'p-expired-1',
+          cliente_id: 'client-1',
+          acuerdo: 'Promesa de Pago',
+          monto_comprometido: 150,
+          fecha_limite_pago: '2026-12-10',
+          created_at: '2026-12-07T16:00:00.000Z',
+          valores_dinamicos: { scheduledForDate: '2026-12-07', periodMonth: '2026-12' },
+          clientes: { codigo: 'CL003580', pais: 'SV' },
+        },
+        {
+          id: 'p-already-verified',
+          cliente_id: 'client-2',
+          acuerdo: 'Promesa de Pago',
+          monto_comprometido: 90,
+          fecha_limite_pago: '2026-12-08',
+          created_at: '2026-12-04T16:00:00.000Z',
+          valores_dinamicos: {
+            scheduledForDate: '2026-12-04',
+            periodMonth: '2026-12',
+            promiseVerificationStatus: 'unpaid',
+          },
+          clientes: { codigo: 'CL003581', pais: 'SV' },
+        },
+      ]);
+    }
+    if (url.hostname.includes('san') || url.pathname.includes('facturas') || url.searchParams.has('codigo')) {
+      return Response.json([
+        {
+          fechaEmision: '2026-11-16',
+          fechavence: '2026-11-30',
+          estado: 'PENDIENTE',
+          valordoc: '150.00',
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  try {
+    const result = await verifyDuePromisesForClients('SV', ['CL003580', 'CL003581'], '2026-12-11');
+    assert.deepEqual(result, { checked: 1, paid: 0, unpaid: 1, unavailable: 0 });
+    assert.ok(writes.some(({ url, body }) =>
+      url.pathname.endsWith('/rest/v1/bitacora_gestiones')
+      && body?.valores_dinamicos?.promiseVerificationStatus === 'unpaid',
+    ));
+    assert.ok(writes.some(({ url, body }) =>
+      url.pathname.endsWith('/rest/v1/clientes')
+      && body?.dias_mora === 11
+      && body?.total_deuda === 150,
+    ));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+    if (originalSanApiKey === undefined) delete process.env.SAN_API_KEY;
+    else process.env.SAN_API_KEY = originalSanApiKey;
+  }
 });
