@@ -328,16 +328,11 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     if (!code || seenCodes.has(code)) continue;
     if (row.outsideAgenda === true) continue;
     const planned = plannedByCode.get(code);
-    const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(
-      row.callRoundLabel || planned?.callRoundLabel || '',
+    const liveClient = clientsByCode.get(code);
+    const effectiveDaysArrears = Number(
+      planned?.client.daysArrears ?? liveClient?.daysArrears ?? row.daysArrears ?? 0,
     );
-    const plannedIsEligible = Number(planned?.client.daysArrears) > 0
-      || /reprogramaci[oó]n|promesa vencida/i.test(planned?.callRoundLabel || '');
-    if (
-      !(Number(row.daysArrears) > 0)
-      && !isScheduledFollowUp
-      && !plannedIsEligible
-    ) continue;
+    if (!(effectiveDaysArrears > 0)) continue;
 
     const daysArrears = row.daysArrears ?? 0;
     const balance = row.balance === null || row.balance === undefined
@@ -382,11 +377,10 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     for (const slot of plannedSlots) {
       if (restored.length >= options.target) break;
       const code = normalizeCode(slot.client.code);
-      const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(slot.callRoundLabel);
       if (
         !code
         || seenCodes.has(code)
-        || (Number(slot.client.daysArrears) <= 0 && !isScheduledFollowUp)
+        || Number(slot.client.daysArrears) <= 0
       ) continue;
       const turnNumber = restored.length + 1;
       restored.push({

@@ -26,16 +26,11 @@ function normalizedClientCode(row: DailyReportRow): string {
   return row.clientCode.trim().toUpperCase();
 }
 
-function isScheduledFollowUp(row: DailyReportRow): boolean {
-  return /reprogramaci[oó]n|promesa vencida/i.test(row.callRoundLabel || '');
-}
-
 function isOutsideAgendaRow(row: DailyReportRow): boolean {
   return row.outsideAgenda === true
     || (
       row.classification !== 'unmanaged'
       && !(Number(row.daysArrears) > 0)
-      && !isScheduledFollowUp(row)
     );
 }
 
@@ -70,11 +65,9 @@ export function mergeDailyReportRows(
         : row.balance,
     };
     const wasEligibleAtAssignment = Number(existing.daysArrears) > 0
-      || existing.classification !== 'unmanaged'
-      || isScheduledFollowUp(existing);
+      || existing.classification !== 'unmanaged';
     const isCurrentlyEligible = Number(mergedRow.daysArrears) > 0
-      || mergedRow.classification !== 'unmanaged'
-      || isScheduledFollowUp(mergedRow);
+      || mergedRow.classification !== 'unmanaged';
     if (
       !wasEligibleAtAssignment
       && !isCurrentlyEligible
@@ -101,7 +94,6 @@ export function mergeDailyReportRows(
     if (
       row.classification === 'unmanaged'
       && !(Number(row.daysArrears) > 0)
-      && !isScheduledFollowUp(row)
     ) continue;
     seenCodes.add(code);
     const outsideAgenda = isOutsideAgendaRow(row)

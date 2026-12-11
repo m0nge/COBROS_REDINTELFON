@@ -868,27 +868,27 @@ export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
     }
     const balance = Number(client.totalDebt);
     const daysArrears = Number(client.daysArrears) || 0;
-    const overduePromise = overduePromiseCodes.has(client.code);
-    const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
-    const mora = !overduePromise && !dueReschedule && daysArrears > 0;
-    if (!overduePromise && !dueReschedule && !mora) {
-      counts.positiveBalanceWithoutMora += 1;
+    if (daysArrears <= 0) {
+      if (client.debtVerified === true && Number.isFinite(balance) && balance > 0) {
+        counts.positiveBalanceWithoutMora += 1;
+      } else {
+        counts.excludedZeroOrUnknownBalance += 1;
+      }
       continue;
     }
-    if (
-      mora
-      && (client.debtVerified !== true || !Number.isFinite(balance) || balance <= 0)
-    ) {
+    if (client.debtVerified !== true || !Number.isFinite(balance) || balance <= 0) {
       counts.excludedZeroOrUnknownBalance += 1;
       continue;
     }
+    const overduePromise = overduePromiseCodes.has(client.code);
+    const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
     if (overduePromise) counts.overduePromise += 1;
     else if (dueReschedule) counts.dueReschedule += 1;
     else counts.mora += 1;
     eligible.push({
       ...client,
       daysArrears,
-      rank: overduePromise ? 0 : dueReschedule ? 1 : mora ? 2 : 3,
+      rank: overduePromise ? 0 : dueReschedule ? 1 : 2,
     });
   }
 
