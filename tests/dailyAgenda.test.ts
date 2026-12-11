@@ -487,21 +487,23 @@ test('26 mora clients stay and 14 current balances do not fill the agenda', () =
   assert.equal(counts.shortfall, 14);
 });
 
-test('a current client enters only as an overdue promise or a due reschedule', () => {
+test('current (al día) clients never enter even if they had a prior promise or reschedule, while overdue follow-ups stay first', () => {
   const { selected, counts } = composeDailyAgenda([
     { code: 'ALDIA', daysArrears: 0, debtVerified: true, totalDebt: 80, hasManager: true },
-    { code: 'PROMESA', daysArrears: 0, debtVerified: true, totalDebt: 10, hasManager: true },
-    { code: 'REPROG', daysArrears: 0, debtVerified: false, totalDebt: 0, hasManager: true },
+    { code: 'PROMESA-ALDIA', daysArrears: 0, debtVerified: true, totalDebt: 10, hasManager: true },
+    { code: 'REPROG-ALDIA', daysArrears: 0, debtVerified: true, totalDebt: 50, hasManager: true },
+    { code: 'PROMESA-MORA', daysArrears: 12, debtVerified: true, totalDebt: 10, hasManager: true },
+    { code: 'REPROG-MORA', daysArrears: 8, debtVerified: true, totalDebt: 50, hasManager: true },
     { code: 'MORA', daysArrears: 5, debtVerified: true, totalDebt: 20, hasManager: true },
   ], {
     target: 40,
-    overduePromiseCodes: ['PROMESA'],
-    dueRescheduleCodes: ['REPROG'],
+    overduePromiseCodes: ['PROMESA-ALDIA', 'PROMESA-MORA'],
+    dueRescheduleCodes: ['REPROG-ALDIA', 'REPROG-MORA'],
     unavailableCodes: [],
   });
 
-  assert.deepEqual(selected.map((client) => client.code), ['PROMESA', 'REPROG', 'MORA']);
-  assert.equal(counts.positiveBalanceWithoutMora, 1);
+  assert.deepEqual(selected.map((client) => client.code), ['PROMESA-MORA', 'REPROG-MORA', 'MORA']);
+  assert.equal(counts.positiveBalanceWithoutMora, 3);
   assert.equal(counts.shortfall, 37);
 });
 

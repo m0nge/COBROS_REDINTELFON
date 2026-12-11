@@ -172,13 +172,13 @@ test('daily snapshot keeps its order, excludes current clients, and fills a miss
   assert.deepEqual(merged.map((row) => row.turnNumber), Array.from({ length: 40 }, (_, index) => index + 1));
 });
 
-test('daily snapshot preserves an explicitly reprogrammed client without mora', () => {
+test('daily snapshot drops a reprogrammed client who is now current (0 days mora)', () => {
   const merged = mergeDailyReportRows(
-    [snapshotRow('REPROGRAMMED', 1, 0, 'Reprogramación programada')],
+    [snapshotRow('REPROGRAMMED-ALDIA', 1, 0, 'Reprogramación programada')],
     [snapshotRow('MORA', 1, 12)],
   );
 
-  assert.deepEqual(merged.map((row) => row.clientCode), ['REPROGRAMMED', 'MORA']);
+  assert.deepEqual(merged.map((row) => row.clientCode), ['MORA']);
 });
 
 test('daily snapshots keep the 40-client assignment separate from managed current clients', () => {

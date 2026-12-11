@@ -888,6 +888,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       : [];
     const explicitlyScheduled = prioritizedClients.filter(
       (client) => client.scheduledDate?.startsWith(selectedMonthKey)
+        && (!isCurrentOrFutureMonth || invoiceEligibleSet.has(client.code.trim().toUpperCase()))
     );
 
     [...explicitlyScheduled].reverse().forEach((client) => {
@@ -1144,7 +1145,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       });
       const priorityClients = prioritizedClients.filter((client) => {
         const code = client.code.trim().toUpperCase();
-        return overdue.has(code) || dueReschedules.includes(code);
+        return invoiceEligibleSet.has(code) && (overdue.has(code) || dueReschedules.includes(code));
       });
       const present = new Set(slots.map((slot) => slot.client.code.trim().toUpperCase()));
       const next = [...slots];
@@ -1247,16 +1248,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           labelsByCode: new Map<string, string>(),
           overdueCodes: new Set<string>(),
         };
-      const dueRescheduleCodes = [...explicitDateByCode.entries()]
-        .filter(([, date]) => date && date <= dateKey)
-        .map(([code]) => code);
       const priorityCodes = keepEligibleAgendaFollowUps(
         priorityPlan.codes,
-        [
-          ...dailyEligibleClients.map((client) => client.code),
-          ...overdueUnpaidPromiseCodes,
-          ...dueRescheduleCodes,
-        ],
+        invoiceEligibleSet,
       );
       const priorityCodeSet = new Set(priorityCodes);
       const clientByCode = new Map(
