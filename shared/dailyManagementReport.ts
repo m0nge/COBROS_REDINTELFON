@@ -27,7 +27,7 @@ function normalizedClientCode(row: DailyReportRow): string {
 }
 
 function isScheduledFollowUp(row: DailyReportRow): boolean {
-  return /reprogramaci[oó]n|promesa vencida|seguimiento preventivo/i.test(row.callRoundLabel || '');
+  return /reprogramaci[oó]n|promesa vencida/i.test(row.callRoundLabel || '');
 }
 
 function isOutsideAgendaRow(row: DailyReportRow): boolean {
