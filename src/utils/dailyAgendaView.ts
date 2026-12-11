@@ -328,11 +328,11 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     if (!code || seenCodes.has(code)) continue;
     if (row.outsideAgenda === true) continue;
     const planned = plannedByCode.get(code);
-    const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida|seguimiento preventivo/i.test(
+    const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(
       row.callRoundLabel || planned?.callRoundLabel || '',
     );
     const plannedIsEligible = Number(planned?.client.daysArrears) > 0
-      || /reprogramaci[oó]n|promesa vencida|seguimiento preventivo/i.test(planned?.callRoundLabel || '');
+      || /reprogramaci[oó]n|promesa vencida/i.test(planned?.callRoundLabel || '');
     if (
       !(Number(row.daysArrears) > 0)
       && !isScheduledFollowUp
@@ -382,7 +382,7 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     for (const slot of plannedSlots) {
       if (restored.length >= options.target) break;
       const code = normalizeCode(slot.client.code);
-      const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida|seguimiento preventivo/i.test(slot.callRoundLabel);
+      const isScheduledFollowUp = /reprogramaci[oó]n|promesa vencida/i.test(slot.callRoundLabel);
       if (
         !code
         || seenCodes.has(code)

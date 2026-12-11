@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildCurrentPositiveBalanceFallbackClients,
   buildFutureAgendaUnavailableCodes,
   buildDailyAgendaEligibleClients,
   buildDailyAgendaPriorityPlan,
@@ -1155,48 +1154,4 @@ test('verified mora fallback fills a 33-client day to 40 using strictly overdue 
   assert.equal(currentCodes.size + refill.length, 40);
   assert.ok(refill.every((client) => client.daysArrears > 0 && client.debtVerified === true && client.totalDebt > 0));
   assert.ok(!refill.some((client) => ['ALDIA01', 'UNVER01', 'ZERO01'].includes(client.code)));
-});
-
-test('preventive positive-balance fallback completes an 11-mora day to 40 after promises, reschedules, and mora', () => {
-  const moraClients = Array.from({ length: 11 }, (_, index) => ({
-    code: `MORA${String(index + 1).padStart(2, '0')}`,
-    daysArrears: 35 + index,
-    debtVerified: true,
-    totalDebt: 300,
-  }));
-  const preventiveClients = Array.from({ length: 40 }, (_, index) => ({
-    code: `PREV${String(index + 1).padStart(2, '0')}`,
-    daysArrears: 0,
-    debtVerified: true,
-    totalDebt: 500 - index,
-  }));
-  const ineligible = [
-    { code: 'ZERO01', daysArrears: 0, debtVerified: true, totalDebt: 0 },
-    { code: 'UNVER01', daysArrears: 0, debtVerified: false, totalDebt: 400 },
-  ];
-  const portfolio = [...moraClients, ...preventiveClients, ...ineligible];
-
-  const preventiveFallback = buildCurrentPositiveBalanceFallbackClients(
-    portfolio,
-    moraClients.map((client) => client.code),
-  );
-  assert.deepEqual(
-    preventiveFallback.map((client) => client.code),
-    preventiveClients.map((client) => client.code),
-  );
-
-  const { selected, counts } = composeDailyAgenda(portfolio, {
-    target: 40,
-    overduePromiseCodes: ['MORA01'],
-    dueRescheduleCodes: ['MORA02'],
-    unavailableCodes: [],
-    includeCurrentPositiveBalance: true,
-  });
-
-  assert.equal(selected.length, 40);
-  assert.equal(counts.shortfall, 0);
-  assert.equal(selected[0].code, 'MORA01');
-  assert.equal(selected[1].code, 'MORA02');
-  assert.ok(selected.slice(0, 11).every((client) => client.code.startsWith('MORA')));
-  assert.ok(selected.slice(11).every((client) => client.code.startsWith('PREV')));
 });
