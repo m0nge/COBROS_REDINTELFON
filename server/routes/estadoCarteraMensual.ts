@@ -12,6 +12,7 @@ import { closeOpenEscalationsForClient } from '../escalationResolution.js';
 import {
   verifySanClientMonthPaid,
   scanAssignedPortfolioBalances,
+  verifyDuePromisesForClients,
 } from '../paymentReconciliation.js';
 import {
   filterAgendaCodesByPositiveMora,
@@ -23,7 +24,9 @@ import {
 } from '../../src/utils/managementEligibility.js';
 
 const AGENDA_REFRESH_WAIT_MS = 20000;
+const DUE_PROMISE_VERIFY_WAIT_MS = 12000;
 const agendaRefreshScans = new Map<string, ReturnType<typeof scanAssignedPortfolioBalances>>();
+const duePromiseVerificationScans = new Map<string, ReturnType<typeof verifyDuePromisesForClients>>();
 
 function queryValue(value: unknown): string {
   return Array.isArray(value) ? String(value[0] || '') : String(value || '');
@@ -610,6 +613,65 @@ export default async function handler(req: any, res: any) {
         managed = managedResult.summaries;
         managedClientRows = managedResult.clientRows;
         previousMonthPaidCodes = managedResult.previousMonthPaidCodes;
+
+        if (month === elSalvadorMonthKey() && managed.length > 0) {
+          const todayKey = elSalvadorDateKey(new Date());
+          const latestPromiseByCode = new Map<string, { deadlineDate: string; status: string; createdAt: number }>();
+          managed.forEach((summary) => {
+            const agreement = String(summary.agreement || '').toLocaleLowerCase();
+            if (!agreement.includes('promesa') && !agreement.includes('negociación')) return;
+            const dynValues = (summary.dynamicValues || {}) as Record<string, unknown>;
+            const deadlineDate = String(summary.deadlineDate || dynValues.deadlineDate || '').slice(0, 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)) return;
+            const code = String(summary.clientCode || '').trim().toUpperCase();
+            if (!code) return;
+            const createdAt = Date.parse(String(summary.createdAt || '')) || 0;
+            const existing = latestPromiseByCode.get(code);
+            if (!existing || createdAt >= existing.createdAt) {
+              latestPromiseByCode.set(code, {
+                deadlineDate,
+                status: String(dynValues.promiseVerificationStatus || ''),
+                createdAt,
+              });
+            }
+          });
+          const dueUnverifiedPromiseCodes = [...latestPromiseByCode.entries()]
+            .filter(([, info]) =>
+              info.deadlineDate < todayKey
+              && info.status !== 'paid'
+              && info.status !== 'unpaid'
+            )
+            .map(([code]) => code);
+          if (dueUnverifiedPromiseCodes.length > 0) {
+            try {
+              const verifyKey = `${country}:${managedAgentId}`;
+              let scan = duePromiseVerificationScans.get(verifyKey);
+              if (!scan) {
+                scan = verifyDuePromisesForClients(country, dueUnverifiedPromiseCodes, todayKey)
+                  .finally(() => duePromiseVerificationScans.delete(verifyKey));
+                duePromiseVerificationScans.set(verifyKey, scan);
+              }
+              const verificationResult = await Promise.race([
+                scan,
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), DUE_PROMISE_VERIFY_WAIT_MS)),
+              ]);
+              if (verificationResult && verificationResult.checked > 0) {
+                const refreshedManaged = await loadManagedSummaries(
+                  country,
+                  month,
+                  assignedCodesForStates,
+                  managedAgentId,
+                  context.agent.rol !== 'admin' && !inspectedAgentId,
+                );
+                managed = refreshedManaged.summaries;
+                managedClientRows = refreshedManaged.clientRows;
+                previousMonthPaidCodes = refreshedManaged.previousMonthPaidCodes;
+              }
+            } catch {
+              // Keep serving already-loaded summaries if SAN is temporarily unavailable.
+            }
+          }
+        }
       } catch (error) {
         syncWarnings.push(
           `MANAGED:${error instanceof ApiAuthError ? error.code : 'SYNC_FAILED'}`,
