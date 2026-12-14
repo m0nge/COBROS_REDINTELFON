@@ -1098,6 +1098,7 @@ export default function App() {
                     setSelectedClientForGestion(client);
                   }}
                   isAdmin={currentUser.role === 'admin'}
+                  scope={currentUser.role === 'admin' ? 'admin_own' : 'agent'}
                   onUpdateClientData={handleUpdateClientData}
                   onScheduleFollowUp={handleScheduleFollowUp}
                 />

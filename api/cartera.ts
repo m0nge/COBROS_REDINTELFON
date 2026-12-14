@@ -230,6 +230,7 @@ async function loadSharedManagement(
         const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
           ? row.valores_dinamicos as Record<string, unknown>
           : {};
+        if (String(values.source || '').trim().toLowerCase() === 'escalado') continue;
         const state = validManagementState(values.estado)
           || (String(row.contacto_exitoso || '').toLocaleLowerCase() === 'si'
             ? 'Contactado'

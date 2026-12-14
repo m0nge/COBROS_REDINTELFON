@@ -39,6 +39,8 @@ interface AcuerdosViewProps {
   currentAgent?: Agent;
   onOpenGestionModal?: (client: Client) => void;
   isAdmin?: boolean;
+  scope?: 'admin_own' | 'agent' | 'all';
+  filterByAgentId?: string;
   onUpdateClientData?: (clientCode: string, updates: Partial<Client>) => void;
   onScheduleFollowUp?: (clientCode: string, targetDate: string, reason?: string) => void;
 }
@@ -50,6 +52,8 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
   currentAgent,
   onOpenGestionModal,
   isAdmin = false,
+  scope = 'all',
+  filterByAgentId,
   onScheduleFollowUp,
 }) => {
   const [agreements, setAgreements] = useState<PaymentAgreement[]>([]);
@@ -90,9 +94,10 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
       const date = new Date(Date.UTC(year, month - 1 - index, 1, 12));
       return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
     });
+    const agentQuery = filterByAgentId ? `&agenteId=${encodeURIComponent(filterByAgentId)}` : '';
     Promise.all(months.map((monthKey) =>
       authenticatedApiFetch(
-        `/api/cartera?action=estado-mensual&pais=${encodeURIComponent(currentCountry)}&mes=${monthKey}`,
+        `/api/cartera?action=estado-mensual&pais=${encodeURIComponent(currentCountry)}&mes=${monthKey}${agentQuery}`,
         { cache: 'no-store' },
       )
     ))
@@ -133,7 +138,7 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
     return () => {
       isCurrentCountry = false;
     };
-  }, [currentCountry]);
+  }, [currentCountry, filterByAgentId]);
 
   useEffect(() => {
     let active = true;
@@ -184,6 +189,9 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
         }
 
         if (!active) return;
+        const adminAgentIds = new Set(
+          agents.filter((agent) => agent.role === 'admin').map((agent) => agent.id),
+        );
         const mapped = rowGroups.flatMap((rows) => rows.flatMap((row) => {
           const agreement = String(row.agreement || '');
           if (agreement !== 'Promesa de Pago' && agreement !== 'Negociación de Cuotas') return [];
@@ -191,6 +199,16 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
           const values = row.dynamicValues && typeof row.dynamicValues === 'object'
             ? row.dynamicValues as Record<string, unknown>
             : {};
+          const rawAgentId = String(row.agentId || '');
+          const isAdminRecord = String(values.source || '').trim().toLowerCase() === 'escalado'
+            || Boolean(rawAgentId && adminAgentIds.has(rawAgentId));
+          if (scope === 'admin_own') {
+            const matchesCurrentAdmin = Boolean(currentAgent?.id && rawAgentId === currentAgent.id);
+            if (!isAdminRecord && !matchesCurrentAdmin) return [];
+          } else if (scope === 'agent' || !isAdmin) {
+            if (isAdminRecord) return [];
+            if (filterByAgentId && rawAgentId !== filterByAgentId) return [];
+          }
           const createdAt = String(row.timestamp || row.createdAt || '');
           const managementDate = getRecordDateKey({ timestamp: createdAt, date: String(row.date || '') })
             || String(row.scheduledForDate || '').slice(0, 10);
@@ -259,7 +277,7 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
       window.removeEventListener('focus', loadPersistedAgreements);
       window.removeEventListener('red-cobranza:audit-sync-complete', loadPersistedAgreements);
     };
-  }, [currentCountry, currentAgent, isAdmin, agents]);
+  }, [currentCountry, currentAgent, isAdmin, agents, scope, filterByAgentId]);
   // The database row id is the only dedupe key; separate saved promises remain separate.
   const allRealAgreements = useMemo(() => {
     const map = new Map<string, PaymentAgreement>();
@@ -288,11 +306,14 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
   }, [agreements, currentCountry, monthlyResolvedKeys]);
 
   const verifiedRealAgreements = useMemo(() => {
+    if (scope === 'admin_own') {
+      return allRealAgreements;
+    }
     const eligibleCodes = agendaEligibilityLoading || agendaEligibilityError
       ? null
       : agendaEligibleCodes;
     return filterAgreementsByVerifiedEligibility(allRealAgreements, eligibleCodes);
-  }, [allRealAgreements, agendaEligibleCodes, agendaEligibilityLoading, agendaEligibilityError]);
+  }, [allRealAgreements, agendaEligibleCodes, agendaEligibilityLoading, agendaEligibilityError, scope]);
 
   // Temporary UI updates are reloaded from persisted bitácora / monthly state.
   const saveAgreements = (updated: PaymentAgreement[]) => {
@@ -558,10 +579,18 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
             <span>Módulo de Compromisos y Cierre Financiero · {currentCountry === 'SV' ? '🇸🇻 El Salvador' : '🇬🇹 Guatemala'}</span>
           </div>
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Gestión y Control de Acuerdos de Pago
+            {scope === 'admin_own'
+              ? 'Mis Acuerdos de Pago (Administración)'
+              : scope === 'agent' && filterByAgentId && currentAgent
+                ? `Acuerdos de Pago · ${currentAgent.name}`
+                : 'Gestión y Control de Acuerdos de Pago'}
           </h2>
           <p className="text-sm text-slate-300 mt-1 max-w-2xl">
-            Supervisa las promesas de pago reales pactadas durante las gestiones de cobro. Registra pagos verificados con número de recibo bancario y controla plazos de vencimiento.
+            {scope === 'admin_own'
+              ? 'Promesas de pago pactadas por administración en clientes escalados y gestiones propias, separadas de los acuerdos de los agentes.'
+              : scope === 'agent' && filterByAgentId
+                ? 'Promesas de pago pactadas por este agente en su cartera asignada, sin mezclarse con las gestiones de administración.'
+                : 'Supervisa las promesas de pago reales pactadas durante las gestiones de cobro. Registra pagos verificados con número de recibo bancario y controla plazos de vencimiento.'}
           </p>
         </div>
 

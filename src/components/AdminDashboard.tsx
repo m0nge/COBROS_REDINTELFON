@@ -4,6 +4,7 @@ import { Agent, Client, Country, DynamicField, MessageScript, GestionAuditRecord
 import { INITIAL_MESSAGE_SCRIPTS } from '../data/mockData';
 import { ScriptsLibraryPanel } from './ScriptsLibraryPanel';
 import { AgentDashboard } from './AgentDashboard';
+import { AcuerdosView } from './AcuerdosView';
 import { GestionReadOnlyModal } from './GestionReadOnlyModal';
 import { getTelegestionTipificationLabel } from '../../shared/telegestion';
 import { ClientManagementHistory } from './ClientManagementHistory';
@@ -223,7 +224,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isAgentActionBusy, setIsAgentActionBusy] = useState(false);
   const [agentActionError, setAgentActionError] = useState('');
   const [inspectorSearch, setInspectorSearch] = useState<string>('');
-  const [inspectedTab, setInspectedTab] = useState<'auditoria' | 'actividad' | 'cartera'>('actividad');
+  const [inspectedTab, setInspectedTab] = useState<'auditoria' | 'actividad' | 'cartera' | 'acuerdos'>('actividad');
   const [inspectedDayKey, setInspectedDayKey] = useState(() => getElSalvadorDateKey());
   const handleInspectedDayChange = React.useCallback((dateKey: string) => {
     setInspectedDayKey((current) => current === dateKey ? current : dateKey);
@@ -2121,6 +2122,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <Users className="w-3.5 h-3.5" />
                   <span>Cartera Asignada ({inspectedAgentClients.length})</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setInspectedTab('acuerdos')}
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold transition-all border-b-2 cursor-pointer ${
+                    inspectedTab === 'acuerdos'
+                      ? 'border-emerald-500 text-emerald-400 bg-slate-900/90'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Acuerdos</span>
+                </button>
               </div>
 
               {/* Tab Contents */}
@@ -2461,6 +2475,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </table>
                     </div>
                   </div>
+                )}
+
+                {inspectedTab === 'acuerdos' && (
+                  <AcuerdosView
+                    currentCountry={inspectedAgent.country}
+                    clients={inspectedAgentClients}
+                    agents={agents}
+                    currentAgent={inspectedAgent}
+                    isAdmin={true}
+                    scope="agent"
+                    filterByAgentId={inspectedAgent.id}
+                  />
                 )}
               </div>
 
