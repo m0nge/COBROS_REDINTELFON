@@ -5,6 +5,7 @@ import {
   type SapPortfolioAgent,
   type SapPortfolioAssignment,
 } from './sapCobrosPortfolio.js';
+import { isInactiveSapClientCode } from './sapInactivePortfolio.js';
 
 export interface AgentProfileRow {
   id: string;
@@ -219,7 +220,13 @@ export async function assertAgentClientAccess(
   if (context.agent.rol === 'admin') return;
   const assignedCodes = await getAssignedClientCodes(context);
   if (!assignedCodes.has(normalizedCode)) {
-    throw new ApiAuthError('Este cliente no pertenece a tu cartera asignada.', 403, 'CLIENT_ACCESS_DENIED');
+    const normalizedCountry = country.trim().toUpperCase() as SapCountry;
+    const isInactive = (normalizedCountry === 'SV' || normalizedCountry === 'GT')
+      ? await isInactiveSapClientCode(normalizedCountry, normalizedCode)
+      : false;
+    if (!isInactive) {
+      throw new ApiAuthError('Este cliente no pertenece a tu cartera asignada.', 403, 'CLIENT_ACCESS_DENIED');
+    }
   }
 }
 

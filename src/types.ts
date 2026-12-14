@@ -50,6 +50,7 @@ export interface Client {
   name: string;
   status?: string; // 'ACTIVO' | 'INACTIVO'
   estatus?: string; // 'ACTIVO' | 'INACTIVO'
+  isInactive?: boolean;
   isManualAssignment?: boolean;
   address?: string;
   phone1?: string;

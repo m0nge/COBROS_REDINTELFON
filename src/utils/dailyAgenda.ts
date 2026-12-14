@@ -184,7 +184,9 @@ export function buildLatestExplicitRescheduleDates(
 ): Map<string, string | null> {
   const latestByClient = new Map<string, FutureAgendaManagementRecord>();
   for (const record of records) {
-    if (!record.countable) continue;
+    const hasExplicitReschedule = record.status === 'Reprogramado'
+      && /^\d{4}-\d{2}-\d{2}$/.test(String(record.rescheduleDate || '').slice(0, 10));
+    if (!record.countable && !hasExplicitReschedule) continue;
     const code = String(record.clientCode || '').trim().toUpperCase();
     if (!code) continue;
     const existing = latestByClient.get(code);

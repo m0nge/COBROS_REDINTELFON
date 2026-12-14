@@ -263,6 +263,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalatedCodes, setEscalatedCodes] = useState<Set<string>>(() => new Set());
   const [escalatingCode, setEscalatingCode] = useState('');
   const [escalationMessage, setEscalationMessage] = useState('');
+  const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
   useEffect(() => {
     if (readOnly) return;
     let active = true;
@@ -1145,7 +1146,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       });
       const priorityClients = prioritizedClients.filter((client) => {
         const code = client.code.trim().toUpperCase();
-        return invoiceEligibleSet.has(code) && (overdue.has(code) || dueReschedules.includes(code));
+        const hasVerifiedPositiveMora = client.debtVerified === true
+          && Number.isFinite(Number(client.daysArrears))
+          && Number(client.daysArrears) > 0
+          && Number.isFinite(Number(client.totalDebt))
+          && Number(client.totalDebt) > 0;
+        return (invoiceEligibleSet.has(code) || hasVerifiedPositiveMora)
+          && (overdue.has(code) || dueReschedules.includes(code));
       });
       const present = new Set(slots.map((slot) => slot.client.code.trim().toUpperCase()));
       const next = [...slots];
@@ -1422,7 +1429,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         && dailyAgendaSnapshot.dateKey === dateKey
         ? dailyAgendaSnapshot.rows
         : [];
-      const daySlots = savedRows.length > 0
+      const baseDaySlots = savedRows.length > 0
         ? restoreDailyAgendaSlotsFromSnapshot(
           savedRows,
           plannedSlots,
@@ -1435,6 +1442,32 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           },
         )
         : plannedSlots;
+      let daySlots = baseDaySlots;
+      if (dateKey === todayKey && baseDaySlots.length < dailyQuota && inactiveFillerClients.length > 0) {
+        const existingCodes = new Set(baseDaySlots.map((slot) => slot.client.code.trim().toUpperCase()));
+        const appended = [...baseDaySlots];
+        for (const filler of inactiveFillerClients) {
+          if (appended.length >= dailyQuota) break;
+          const normalized = filler.code.trim().toUpperCase();
+          if (existingCodes.has(normalized)) continue;
+          existingCodes.add(normalized);
+          const turnNumber = appended.length + 1;
+          appended.push({
+            client: {
+              ...filler,
+              scheduledDay: d,
+              callRound: 1,
+              callRoundLabel: 'Cartera inactiva (menor mora)',
+            },
+            scheduledDay: d,
+            callRound: 1,
+            callRoundLabel: 'Cartera inactiva (menor mora)',
+            turnNumber,
+            timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+          });
+        }
+        daySlots = appended;
+      }
       map.set(d, daySlots);
     }
     return map;
@@ -1449,6 +1482,73 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     agent.id,
     dailyQuota,
     todayKey,
+    inactiveFillerClients,
+  ]);
+
+  useEffect(() => {
+    if (!monthlyStateLoaded || selectedMonthKey !== currentMonthKey) {
+      setInactiveFillerClients([]);
+      return;
+    }
+    const todayDayNumber = Number(todayKey.slice(8, 10));
+    const plannedTodaySlots = workloadSchedule[todayDayNumber] || [];
+    const missing = Math.max(0, dailyQuota - plannedTodaySlots.length);
+    if (missing === 0) {
+      setInactiveFillerClients([]);
+      return;
+    }
+    let cancelled = false;
+    const excludeCodes = new Set<string>([
+      ...plannedTodaySlots.map((slot) => slot.client.code.trim().toUpperCase()),
+      ...resolvedClientCodesThisMonth,
+    ]);
+    const params = new URLSearchParams({
+      action: 'inactivos-relleno',
+      pais: currentCountry,
+      faltantes: String(missing),
+      excluir: [...excludeCodes].slice(0, 250).join(','),
+    });
+    void authenticatedApiFetch(`/api/cartera?${params.toString()}`, { cache: 'no-store' })
+      .then((response) => response.json().catch(() => ({})))
+      .then((payload) => {
+        if (cancelled) return;
+        const rows = Array.isArray(payload?.clients) ? payload.clients : [];
+        const mapped: Client[] = rows.map((row: Record<string, unknown>) => ({
+          code: String(row.code || '').trim().toUpperCase(),
+          name: String(row.name || row.code || '').trim(),
+          status: 'Inactivo',
+          estatus: 'Inactivo',
+          isInactive: true,
+          country: currentCountry,
+          totalDebt: Number(row.totalDebt) || 0,
+          debtVerified: true,
+          daysArrears: Number(row.daysArrears) || 0,
+          moraRange: (['0-30', '31-60', '61-90', '91-120', '120+'].includes(String(row.moraRange))
+            ? String(row.moraRange)
+            : '0-30') as Client['moraRange'],
+          state: 'Pendiente',
+          assignedAgentId: agent.id,
+          assignedAgentName: agent.name,
+        }));
+        setInactiveFillerClients(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setInactiveFillerClients([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    monthlyStateLoaded,
+    selectedMonthKey,
+    currentMonthKey,
+    todayKey,
+    workloadSchedule,
+    dailyQuota,
+    currentCountry,
+    resolvedClientCodesThisMonth,
+    agent.id,
+    agent.name,
   ]);
 
   const effectiveAgendaLookup = useMemo(() => {
@@ -1487,7 +1587,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
   const daysDistribution = useMemo(() => {
     const weekdays = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
-    const countryClients = clients.filter((client) => client.country === currentCountry);
+    const countryClients = [
+      ...clients.filter((client) => client.country === currentCountry),
+      ...inactiveFillerClients.filter((client) => client.country === currentCountry),
+    ];
     const days: Array<{
       dayNumber: number;
       dateKey: string;
@@ -1571,6 +1674,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     agentAuditRecords,
     clients,
     currentCountry,
+    inactiveFillerClients,
   ]);
 
   const selectedDistributionIndex = daysDistribution.findIndex((day) => day.dayNumber === selectedDayOfMonth);
@@ -2754,6 +2858,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                   <th className="py-3.5 px-3 text-center font-mono w-24"># Turno / Hora</th>
                   <th className="py-3.5 px-3 font-mono">Cód. Cliente</th>
                   <th className="py-3.5 px-4">Nombre del Cliente (SAP)</th>
+                  <th className="py-3.5 px-3 text-center">Cartera</th>
                   <th className="py-3.5 px-3 text-center">Ronda / Seguimiento</th>
                   <th className="py-3.5 px-3 text-center">Urgencia / Mora</th>
                   <th className="py-3.5 px-4 text-right">Monto a Cobrar</th>
@@ -2766,7 +2871,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               <tbody className="divide-y divide-slate-800/60 font-medium">
                 {filteredDailySlots.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-12 text-center text-slate-500">
+                    <td colSpan={11} className="py-12 text-center text-slate-500">
               {!monthlyStateLoaded
                 ? 'La agenda se está cargando. Las gestiones aparecerán cuando esté lista.'
                 : !activeDayPlan
@@ -2815,6 +2920,19 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                               {client.department} · {client.municipality}
                             </span>
                           </div>
+                        </td>
+
+                        {/* Cartera: Activo / Inactivo */}
+                        <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                          {client.isInactive || String(client.status || client.estatus || '').toUpperCase().includes('INACT') ? (
+                            <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-amber-950/80 text-amber-300 border-amber-700/60">
+                              Inactivo
+                            </span>
+                          ) : (
+                            <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-950/80 text-emerald-300 border-emerald-700/60">
+                              Activo
+                            </span>
+                          )}
                         </td>
 
                         {/* Ronda de Llamada (e.g. 1ª Llamada, 2ª Llamada) */}

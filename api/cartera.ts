@@ -9,6 +9,7 @@ import {
   supabaseRestRequest,
 } from '../server/supabaseAuth.js';
 import { getSapClientCode, isActiveSapCobrosClient } from '../server/sapCobrosPortfolio.js';
+import { selectInactiveFillerClients } from '../server/sapInactivePortfolio.js';
 import estadoCarteraMensualHandler from '../server/routes/estadoCarteraMensual.js';
 import pagoRealizadoHandler from '../server/routes/pagoRealizado.js';
 import corroborarPromesaHandler from '../server/routes/corroborarPromesa.js';
@@ -279,6 +280,52 @@ export default async function handler(req: any, res: any) {
   if (action === 'pbx-audio') return pbxAudioHandler(req, res);
   if (action === 'pbx-transcript') return pbxTranscriptHandler(req, res);
   if (action === 'escalados') return escaladosHandler(req, res);
+  if (action === 'inactivos-relleno') {
+    res.setHeader('Cache-Control', 'no-store');
+    if (String(req.method || '').toUpperCase() !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      return res.status(405).json({ success: false, error: 'METHOD_NOT_ALLOWED' });
+    }
+    let fillerContext;
+    try {
+      fillerContext = await authenticateAgentRequest(req);
+    } catch (error) {
+      return respondAuthError(res, error);
+    }
+    const requestedCountry = String(req.query?.pais || fillerContext.agent.pais).toUpperCase();
+    if (requestedCountry !== 'SV' && requestedCountry !== 'GT') {
+      return res.status(400).json({ success: false, error: 'INVALID_COUNTRY' });
+    }
+    try {
+      assertAgentCountryAccess(fillerContext, requestedCountry);
+    } catch (error) {
+      return respondAuthError(res, error);
+    }
+    const needed = Math.max(0, Math.min(40, Number(req.query?.faltantes) || 0));
+    const excludeRaw = String(req.query?.excluir || '');
+    const excludeCodes = excludeRaw
+      .split(',')
+      .map((item) => item.trim().toUpperCase())
+      .filter(Boolean);
+    try {
+      const fillers = await selectInactiveFillerClients(requestedCountry, needed, excludeCodes);
+      return res.status(200).json({
+        success: true,
+        pais: requestedCountry,
+        count: fillers.length,
+        clients: fillers,
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : 'SAP_INACTIVE_UNAVAILABLE';
+      return res.status(200).json({
+        success: true,
+        pais: requestedCountry,
+        count: 0,
+        clients: [],
+        warning: code,
+      });
+    }
+  }
 
   res.setHeader('Cache-Control', 'no-store');
   if (String(req.method || '').toUpperCase() !== 'GET') {
