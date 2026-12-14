@@ -1111,6 +1111,218 @@ export async function verifyDuePromisesForClients(
   return { checked, paid, unpaid, unavailable };
 }
 
+export interface ReconcileAllDuePromisesResult {
+  checked: number;
+  recovered: number;
+  reopened: number;
+  notFullyPaid: number;
+  notDue: number;
+  unavailable: number;
+}
+
+export async function reconcileAllDuePromises(
+  todayKey = elSalvadorTodayKey(),
+): Promise<ReconcileAllDuePromisesResult> {
+  const agreementsQuery = new URLSearchParams({
+    select: 'id,cliente_id,acuerdo,monto_comprometido,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais)',
+    contacto_exitoso: 'in.("Si","Sí")',
+    validacion_exitosa: 'eq.true',
+    acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
+    fecha_limite_pago: 'not.is.null',
+    order: 'created_at.desc,id.desc',
+  });
+  const agreementRows = await getAllRows(`bitacora_gestiones?${agreementsQuery.toString()}`);
+
+  const resolvedQuery = new URLSearchParams({
+    select: 'pais,codigo_cliente,mes_periodo',
+    estado: 'eq.Resuelto',
+  });
+  const resolvedRows = await getAllRows(`estado_cartera_mensual?${resolvedQuery.toString()}`);
+  const alreadyResolved = new Set(
+    resolvedRows.map((row) => `${row.pais}:${row.codigo_cliente}:${row.mes_periodo}`),
+  );
+  const duePromiseRows = (agreementRows as PromiseRecord[]).filter((row) => {
+    const promiseDate = String(row.fecha_limite_pago || '').slice(0, 10);
+    return isPromiseVerificationDue(promiseDate, todayKey);
+  });
+
+  const promisesByClientMonth = new Map<string, PromiseRecord[]>();
+  duePromiseRows.forEach((row) => {
+    const clientCode = String(row.clientes?.codigo || '').trim().toUpperCase();
+    const rowCountry = row.clientes?.pais;
+    const month = getPromiseReconciliationMonth(row);
+    if (!clientCode || (rowCountry !== 'SV' && rowCountry !== 'GT') || !month) return;
+    const key = `${rowCountry}:${clientCode}:${month}`;
+    const list = promisesByClientMonth.get(key) || [];
+    list.push(row);
+    promisesByClientMonth.set(key, list);
+  });
+
+  const groups = groupPromises(duePromiseRows);
+
+  let checked = 0;
+  let unavailable = 0;
+  let notDue = 0;
+  let notFullyPaid = 0;
+  let reopened = 0;
+  const stateRows: Array<Record<string, unknown>> = [];
+  const promiseChecks = new Map<string, {
+    promise: PromiseRecord;
+    status: 'paid' | 'unpaid';
+    amount: number;
+    verifiedAt: string;
+  }>();
+  let recovered = 0;
+
+  await mapWithConcurrency(groups, SAN_CONCURRENCY, async (group) => {
+    const invoices = await getInvoices(group.country, group.clientCode);
+    checked += 1;
+    if (!invoices) {
+      unavailable += 1;
+      return;
+    }
+
+    const verifiedAt = new Date().toISOString();
+    let verifiedAnyMonth = false;
+    for (const month of group.periods.keys()) {
+      const key = `${group.country}:${group.clientCode.trim().toUpperCase()}:${month}`;
+      const invoiceMonth = getPreviousInvoiceMonth(month);
+      const monthCheck = verifySanPromiseInvoicesForMonth(invoices, invoiceMonth, todayKey);
+      if (monthCheck.status === 'not_due') {
+        notDue += 1;
+        continue;
+      }
+      const monthPromises = promisesByClientMonth.get(key)
+        || (group.latestPromise ? [group.latestPromise] : []);
+      if (monthCheck.status === 'unknown' || monthPromises.length === 0) {
+        unavailable += 1;
+        continue;
+      }
+      verifiedAnyMonth = true;
+      for (const promise of monthPromises) {
+        promiseChecks.set(promise.id, {
+          promise,
+          status: monthCheck.status,
+          amount: monthCheck.amount,
+          verifiedAt,
+        });
+      }
+      if (monthCheck.status === 'unpaid') {
+        notFullyPaid += 1;
+        stateRows.push({
+          pais: group.country,
+          codigo_cliente: group.clientCode,
+          mes_periodo: month,
+          estado: 'Pendiente',
+          monto_recuperado: 0,
+          verificado_en: verifiedAt,
+          updated_at: verifiedAt,
+        });
+        if (alreadyResolved.has(key)) reopened += 1;
+        continue;
+      }
+
+      stateRows.push({
+        pais: group.country,
+        codigo_cliente: group.clientCode,
+        mes_periodo: month,
+        estado: 'Resuelto',
+        monto_recuperado: monthCheck.amount,
+        verificado_en: verifiedAt,
+        updated_at: verifiedAt,
+      });
+      if (!alreadyResolved.has(key)) recovered += 1;
+    }
+
+    if (verifiedAnyMonth) {
+      const snapshot = summarizeSanPortfolioInvoices(invoices, todayKey);
+      if (snapshot) {
+        try {
+          await supabaseRestRequest(
+            `clientes?pais=eq.${encodeURIComponent(group.country)}&codigo=eq.${encodeURIComponent(group.clientCode)}`,
+            {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                total_deuda: snapshot.totalDebt,
+                dias_mora: snapshot.daysArrears,
+                rango_mora: snapshot.moraRange,
+                updated_at: verifiedAt,
+              }),
+            },
+          );
+        } catch {
+          // Keep reconciling promise rows even if the live client snapshot patch fails.
+        }
+      }
+    }
+  });
+
+  for (let index = 0; index < stateRows.length; index += 100) {
+    const batch = stateRows.slice(index, index + 100);
+    await supabaseRestRequest(
+      'estado_cartera_mensual?on_conflict=pais,codigo_cliente,mes_periodo',
+      {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(batch),
+      },
+    );
+  }
+
+  await mapWithConcurrency([...promiseChecks.values()], 8, async (check) => {
+    try {
+      await persistPromiseVerification(
+        check.promise,
+        check.status,
+        check.verifiedAt,
+        check.status === 'paid' ? check.amount : 0,
+      );
+    } catch {
+      unavailable += 1;
+    }
+  });
+
+  return { checked, recovered, reopened, notFullyPaid, notDue, unavailable };
+}
+
+let duePromiseReconciliationTimer: ReturnType<typeof setInterval> | null = null;
+let duePromiseReconciliationStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let duePromiseReconciliationInFlight = false;
+
+export function startDuePromiseReconciliationJob(
+  intervalMs = 30 * 60 * 1000,
+  startupDelayMs = 15 * 1000,
+): void {
+  if (duePromiseReconciliationTimer || duePromiseReconciliationStartupTimer) return;
+
+  const runOnce = async () => {
+    if (duePromiseReconciliationInFlight) return;
+    duePromiseReconciliationInFlight = true;
+    try {
+      const result = await reconcileAllDuePromises();
+      console.log(
+        `[cron:promesas] checked=${result.checked} recovered=${result.recovered} unpaid=${result.notFullyPaid} unavailable=${result.unavailable}`,
+      );
+    } catch (error) {
+      console.error('[cron:promesas] Reconciliation run failed:', error instanceof Error ? error.message : String(error));
+    } finally {
+      duePromiseReconciliationInFlight = false;
+    }
+  };
+
+  duePromiseReconciliationStartupTimer = setTimeout(() => {
+    duePromiseReconciliationStartupTimer = null;
+    void runOnce();
+  }, startupDelayMs);
+  duePromiseReconciliationStartupTimer.unref?.();
+
+  duePromiseReconciliationTimer = setInterval(() => {
+    void runOnce();
+  }, intervalMs);
+  duePromiseReconciliationTimer.unref?.();
+}
+
 export async function runPaymentReconciliation(req: any, res: any) {
   res.setHeader('Cache-Control', 'no-store');
   if (String(req.method || '').toUpperCase() !== 'GET') {
@@ -1134,126 +1346,14 @@ export async function runPaymentReconciliation(req: any, res: any) {
       String(req.url || '').split('?')[0],
     ].join(' ');
     const isMidnightRun = requestPath.includes('reconciliar-pagos-medianoche');
-    const agreementsQuery = new URLSearchParams({
-      select: 'id,cliente_id,acuerdo,monto_comprometido,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais)',
-      contacto_exitoso: 'eq.Si',
-      validacion_exitosa: 'eq.true',
-      acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
-      fecha_limite_pago: 'not.is.null',
-      order: 'created_at.desc,id.desc',
-    });
-    const agreementRows = await getAllRows(`bitacora_gestiones?${agreementsQuery.toString()}`);
-
-    const resolvedQuery = new URLSearchParams({
-      select: 'pais,codigo_cliente,mes_periodo',
-      estado: 'eq.Resuelto',
-    });
-    const resolvedRows = await getAllRows(`estado_cartera_mensual?${resolvedQuery.toString()}`);
-    const alreadyResolved = new Set(
-      resolvedRows.map((row) => `${row.pais}:${row.codigo_cliente}:${row.mes_periodo}`),
-    );
-    const todayKey = elSalvadorTodayKey();
-    const currentPromiseRows = latestPromiseRows(agreementRows as PromiseRecord[])
-      .filter((row) => {
-        const promiseDate = String(row.fecha_limite_pago || '').slice(0, 10);
-        return isPromiseVerificationDue(promiseDate, todayKey);
-      });
-    const groups = groupPromises(currentPromiseRows);
-
-    let checked = 0;
-    let unavailable = 0;
-    let notDue = 0;
-    let notFullyPaid = 0;
-    let reopened = 0;
-    const stateRows: Array<Record<string, unknown>> = [];
-    const promiseChecks = new Map<string, {
-      promise: PromiseRecord;
-      status: 'paid' | 'unpaid';
-      amount: number;
-      verifiedAt: string;
-    }>();
-    let recovered = 0;
-
-    await mapWithConcurrency(groups, SAN_CONCURRENCY, async (group) => {
-      const invoices = await getInvoices(group.country, group.clientCode);
-      checked += 1;
-      if (!invoices) {
-        unavailable += 1;
-        return;
-      }
-
-      for (const month of group.periods.keys()) {
-        const key = `${group.country}:${group.clientCode}:${month}`;
-        // The operational month collects the preceding invoice month, not the new cycle's invoice.
-        const invoiceMonth = getPreviousInvoiceMonth(month);
-        const monthCheck = verifySanPromiseInvoicesForMonth(invoices, invoiceMonth, todayKey);
-        if (monthCheck.status === 'not_due') {
-          notDue += 1;
-          continue;
-        }
-        if (monthCheck.status === 'unknown' || !group.latestPromise) {
-          unavailable += 1;
-          continue;
-        }
-        const verifiedAt = new Date().toISOString();
-        promiseChecks.set(key, {
-          promise: group.latestPromise,
-          status: monthCheck.status,
-          amount: monthCheck.amount,
-          verifiedAt,
-        });
-        if (monthCheck.status === 'unpaid') {
-          notFullyPaid += 1;
-          stateRows.push({
-            pais: group.country,
-            codigo_cliente: group.clientCode,
-            mes_periodo: month,
-            estado: 'Pendiente',
-            monto_recuperado: 0,
-            verificado_en: verifiedAt,
-            updated_at: verifiedAt,
-          });
-          if (alreadyResolved.has(key)) reopened += 1;
-          continue;
-        }
-
-        stateRows.push({
-          pais: group.country,
-          codigo_cliente: group.clientCode,
-          mes_periodo: month,
-          estado: 'Resuelto',
-          monto_recuperado: monthCheck.amount,
-          verificado_en: verifiedAt,
-          updated_at: verifiedAt,
-        });
-        if (!alreadyResolved.has(key)) recovered += 1;
-      }
-    });
-
-    for (let index = 0; index < stateRows.length; index += 100) {
-      const batch = stateRows.slice(index, index + 100);
-      await supabaseRestRequest(
-        'estado_cartera_mensual?on_conflict=pais,codigo_cliente,mes_periodo',
-        {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-          body: JSON.stringify(batch),
-        },
-      );
-    }
-
-    await mapWithConcurrency([...promiseChecks.values()], 8, async (check) => {
-      try {
-        await persistPromiseVerification(
-          check.promise,
-          check.status,
-          check.verifiedAt,
-          check.status === 'paid' ? check.amount : 0,
-        );
-      } catch {
-        unavailable += 1;
-      }
-    });
+    const {
+      checked,
+      recovered,
+      reopened,
+      notFullyPaid,
+      notDue,
+      unavailable,
+    } = await reconcileAllDuePromises();
 
     let pbxTranscriptions: Record<string, unknown> | null = null;
     if (isMidnightRun) {
