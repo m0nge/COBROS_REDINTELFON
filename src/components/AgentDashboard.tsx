@@ -1299,7 +1299,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           const explicitDate = explicitDateByCode.get(code);
           return !priorityCodeSet.has(code)
             && !dateUnavailableCodes.has(code)
-            && (!explicitDate || explicitDate === dateKey);
+            && (!explicitDate || explicitDate <= dateKey);
         })
         : schedule[day] || [];
       const orderedDaySlots = shouldPrioritizeFollowUps
@@ -2942,7 +2942,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
                         {/* Cartera: Activo / Inactivo */}
                         <td className="py-3.5 px-3 text-center whitespace-nowrap">
-                          {client.isInactive || String(client.status || client.estatus || '').toUpperCase().includes('INACT') ? (
+                          {client.isInactive
+                            || String(client.status || client.estatus || '').toUpperCase().includes('INACT')
+                            || String(slot.callRoundLabel || '').toLowerCase().includes('inactiva') ? (
                             <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-amber-950/80 text-amber-300 border-amber-700/60">
                               Inactivo
                             </span>

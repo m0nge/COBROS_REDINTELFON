@@ -8,6 +8,8 @@ import {
   buildLatestExplicitRescheduleDates,
   buildPromiseUnavailableCodes,
 } from '../src/utils/dailyAgenda.ts';
+import { restoreDailyAgendaSlotsFromSnapshot } from '../src/utils/dailyAgendaView.ts';
+import { mergeDailyReportRows } from '../shared/dailyManagementReport.ts';
 
 test('parseInactiveSapPayload normalizes CardCode, CardName, and INACTIVO status for SV and GT', () => {
   const parsed = parseInactiveSapPayload([
@@ -94,4 +96,155 @@ test('a newer non-countable reprogrammed record supersedes an older unverified p
   ], '2026-12-14');
 
   assert.equal(unavailable.has('CL-ISSS'), false);
+});
+
+test('restoreDailyAgendaSlotsFromSnapshot preserves Inactivo status on inactive fillers and prioritizes active planned slots over unmanaged inactive fillers', () => {
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    [
+      {
+        turnNumber: 1,
+        clientCode: 'CL-ACTIVE-1',
+        clientName: 'Cliente Activo 1',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 45,
+        comment: '',
+        callRoundLabel: '1ª Llamada',
+        balance: 500,
+      },
+      {
+        turnNumber: 2,
+        clientCode: 'CL-INACT-1',
+        clientName: 'Cliente Inactivo 1',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 365,
+        comment: '',
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+        balance: 900,
+      },
+      {
+        turnNumber: 3,
+        clientCode: 'CL-INACT-2',
+        clientName: 'Cliente Inactivo 2',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 365,
+        comment: '',
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+        balance: 800,
+      },
+    ],
+    [
+      {
+        client: {
+          code: 'CL-ISSS',
+          name: 'SEGURO SOCIAL',
+          country: 'SV',
+          totalDebt: 1500,
+          debtVerified: true,
+          daysArrears: 60,
+          moraRange: '31-60',
+          state: 'Pendiente',
+          priority: 'Media',
+          invoiceDate: '',
+          dueDate: '',
+        },
+        scheduledDay: 14,
+        callRound: 2,
+        callRoundLabel: 'Reprogramación programada',
+        turnNumber: 1,
+        timeSlot: '08:00 AM',
+      },
+    ],
+    [],
+    14,
+    'SV',
+    { target: 3, completeToTarget: true },
+  );
+
+  assert.deepEqual(
+    restored.map((slot) => slot.client.code),
+    ['CL-ACTIVE-1', 'CL-ISSS', 'CL-INACT-1'],
+  );
+  assert.equal(restored[1].client.isInactive, undefined);
+  assert.equal(restored[2].client.isInactive, true);
+  assert.equal(restored[2].client.status, 'Inactivo');
+});
+
+test('mergeDailyReportRows prioritizes incoming active rows over unmanaged inactive filler rows', () => {
+  const merged = mergeDailyReportRows(
+    [
+      {
+        turnNumber: 1,
+        clientCode: 'CL-ACTIVE-1',
+        clientName: 'Activo 1',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 30,
+        comment: '',
+        callRoundLabel: '1ª Llamada',
+      },
+      {
+        turnNumber: 2,
+        clientCode: 'CL-INACT-1',
+        clientName: 'Inactivo 1',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 365,
+        comment: '',
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+      },
+    ],
+    [
+      {
+        turnNumber: 1,
+        clientCode: 'CL-ISSS',
+        clientName: 'SEGURO SOCIAL',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 45,
+        comment: '',
+        callRoundLabel: 'Reprogramación programada',
+      },
+    ],
+    2,
+  );
+
+  assert.deepEqual(
+    merged.map((row) => row.clientCode),
+    ['CL-ACTIVE-1', 'CL-ISSS'],
+  );
+});
+
+test('buildLatestExplicitRescheduleDates recognizes valid rescheduleDate even when status is No Contactado', () => {
+  const dates = buildLatestExplicitRescheduleDates([
+    {
+      clientCode: 'CL-ISSS',
+      status: 'No Contactado',
+      rescheduleDate: '2026-12-11',
+      timestamp: '2026-12-08T16:00:00.000Z',
+      countable: false,
+    },
+  ], '2026-12');
+
+  assert.equal(dates.get('CL-ISSS'), '2026-12-11');
 });
