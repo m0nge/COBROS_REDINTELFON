@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import * as XLSX from 'xlsx';
 import { Agent, Client, ClientManagementHistoryItem, Country, DynamicField, GestionAuditRecord, ManagementState, MoraRange, Priority, isClientAssignedToAgent } from '../types';
 import { authenticatedApiFetch } from '../services/authService';
@@ -2081,13 +2081,19 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const filteredAssignedDailyCount = filteredDailySlots.filter((slot) => !slot.outsideAgenda).length;
   const filteredOutsideAgendaCount = filteredDailySlots.filter((slot) => slot.outsideAgenda).length;
 
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const [portfolioVisibleCount, setPortfolioVisibleCount] = useState(100);
+  useEffect(() => {
+    setPortfolioVisibleCount(100);
+  }, [deferredSearchTerm, selectedRangeFilter, stateFilter, priorityFilter, currentCountry, agent.id, activeTab]);
+
   const portfolioClients = authoritativeAgentClients;
-  const filterPortfolioClients = (source: Client[]) => source.filter((c) => {
+  const filterPortfolioClients = (source: Client[], activeSearch = deferredSearchTerm) => source.filter((c) => {
     if (selectedRangeFilter !== 'TODOS' && (c.debtVerified === false || c.moraRange !== selectedRangeFilter)) return false;
     if (stateFilter !== 'TODOS' && c.state !== stateFilter) return false;
     if (priorityFilter !== 'TODOS' && c.priority !== priorityFilter) return false;
-    if (searchTerm.trim() !== '') {
-      const q = searchTerm.toLowerCase();
+    if (activeSearch.trim() !== '') {
+      const q = activeSearch.toLowerCase();
       const matchName = c.name?.toLowerCase().includes(q);
       const matchCode = c.code?.toLowerCase().includes(q);
       const matchPhone = c.phone1?.toLowerCase().includes(q) || c.celular?.toLowerCase().includes(q);
@@ -2095,7 +2101,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     }
     return true;
   });
-  const filteredClients = filterPortfolioClients(portfolioClients);
+  const filteredClients = useMemo(
+    () => filterPortfolioClients(portfolioClients, deferredSearchTerm),
+    [portfolioClients, selectedRangeFilter, stateFilter, priorityFilter, deferredSearchTerm],
+  );
+  const visibleFilteredClients = useMemo(
+    () => filteredClients.slice(0, portfolioVisibleCount),
+    [filteredClients, portfolioVisibleCount],
+  );
 
   const handleExportXLSX = (tipo: 'diario' | 'acuerdos' | 'no_contactados') => {
     setIsExportMenuOpen(false);
@@ -3240,7 +3253,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredClients.map((client) => {
+                  visibleFilteredClients.map((client) => {
                     const latestManagement = latestManagementByClient.get(
                       `${client.country}:${client.code.trim().toUpperCase()}`,
                     );
@@ -3416,6 +3429,29 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 )}
               </tbody>
             </table>
+            {filteredClients.length > visibleFilteredClients.length && (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-800/80 bg-slate-900/60 text-xs text-slate-300">
+                <span>
+                  Mostrando <strong className="text-white">{visibleFilteredClients.length}</strong> de <strong className="text-white">{filteredClients.length}</strong> clientes
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPortfolioVisibleCount((count) => count + 100)}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
+                  >
+                    Mostrar 100 más
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortfolioVisibleCount(filteredClients.length)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-700 transition-colors"
+                  >
+                    Mostrar todos ({filteredClients.length})
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       )}

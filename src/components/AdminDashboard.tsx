@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useDeferredValue } from 'react';
 import * as XLSX from 'xlsx';
 import { Agent, Client, Country, DynamicField, MessageScript, GestionAuditRecord, isClientAssignedToAgent } from '../types';
 import { INITIAL_MESSAGE_SCRIPTS } from '../data/mockData';
@@ -224,6 +224,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isAgentActionBusy, setIsAgentActionBusy] = useState(false);
   const [agentActionError, setAgentActionError] = useState('');
   const [inspectorSearch, setInspectorSearch] = useState<string>('');
+  const deferredInspectorSearch = useDeferredValue(inspectorSearch);
+  const [inspectedClientsVisibleCount, setInspectedClientsVisibleCount] = useState(100);
   const [inspectedTab, setInspectedTab] = useState<'auditoria' | 'actividad' | 'cartera' | 'acuerdos'>('actividad');
   const [inspectedDayKey, setInspectedDayKey] = useState(() => getElSalvadorDateKey());
   const handleInspectedDayChange = React.useCallback((dateKey: string) => {
@@ -231,9 +233,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, []);
   useEffect(() => {
     setExpandedHistoryClientCode('');
+    setInspectedClientsVisibleCount(100);
+    setAgentAuditVisibleCount(100);
   }, [inspectedAgent?.id]);
   const [auditChannelFilter, setAuditChannelFilter] = useState<string>('TODOS');
   const [auditSearchTerm, setAuditSearchTerm] = useState<string>('');
+  const deferredAuditSearchTerm = useDeferredValue(auditSearchTerm);
+  const [agentAuditVisibleCount, setAgentAuditVisibleCount] = useState(100);
+  useEffect(() => {
+    setInspectedClientsVisibleCount(100);
+  }, [deferredInspectorSearch]);
+  useEffect(() => {
+    setAgentAuditVisibleCount(100);
+  }, [deferredAuditSearchTerm, auditChannelFilter, inspectedDayKey]);
 
   // Main page audit section filter state
   const [globalAuditAgentId, setGlobalAuditAgentId] = useState<string>('TODOS');
@@ -959,9 +971,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         (c) =>
           c.country === inspectedAgent.country &&
           isClientAssignedToAgent(c, inspectedAgent.id) &&
-          (inspectorSearch === '' ||
-            (c.name || '').toLowerCase().includes(inspectorSearch.toLowerCase()) ||
-            (c.code || '').toLowerCase().includes(inspectorSearch.toLowerCase()))
+          (deferredInspectorSearch === '' ||
+            (c.name || '').toLowerCase().includes(deferredInspectorSearch.toLowerCase()) ||
+            (c.code || '').toLowerCase().includes(deferredInspectorSearch.toLowerCase()))
       )
     : [];
 
@@ -2033,7 +2045,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           agentAuditRecords,
           inspectedDayKey,
           auditChannelFilter,
-          auditSearchTerm,
+          deferredAuditSearchTerm,
         );
         const inspectedDayLabel = new Intl.DateTimeFormat('es-SV', {
           dateStyle: 'medium',
@@ -2214,7 +2226,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </td>
                             </tr>
                           ) : (
-                            filteredAgentAudit.map((r, idx) => {
+                            filteredAgentAudit.slice(0, agentAuditVisibleCount).map((r, idx) => {
                               const transcriptReview = r.dynamicValues?.pbxTranscriptReview as Record<string, unknown> | undefined;
                               const reviewReady = transcriptReview?.status === 'ready_for_review';
                               return (
@@ -2305,6 +2317,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           )}
                         </tbody>
                       </table>
+                      {filteredAgentAudit.length > agentAuditVisibleCount && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border-t border-slate-800 bg-slate-900/70 text-xs text-slate-300">
+                          <span>
+                            Mostrando <strong className="text-white">{Math.min(agentAuditVisibleCount, filteredAgentAudit.length)}</strong> de <strong className="text-white">{filteredAgentAudit.length}</strong> gestiones
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setAgentAuditVisibleCount((count) => count + 100)}
+                              className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+                            >
+                              Mostrar 100 más
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAgentAuditVisibleCount(filteredAgentAudit.length)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-700"
+                            >
+                              Mostrar todas ({filteredAgentAudit.length})
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -2411,7 +2446,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/60 font-medium">
-                          {inspectedAgentClients.map((c) => (
+                          {inspectedAgentClients.slice(0, inspectedClientsVisibleCount).map((c) => (
                             <React.Fragment key={c.code}>
                             <tr className="hover:bg-slate-800/30">
                               <td className="py-2.5 px-3 font-mono font-bold text-blue-400">
@@ -2473,6 +2508,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           ))}
                         </tbody>
                       </table>
+                      {inspectedAgentClients.length > inspectedClientsVisibleCount && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border-t border-slate-800 bg-slate-900/70 text-xs text-slate-300">
+                          <span>
+                            Mostrando <strong className="text-white">{Math.min(inspectedClientsVisibleCount, inspectedAgentClients.length)}</strong> de <strong className="text-white">{inspectedAgentClients.length}</strong> clientes
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInspectedClientsVisibleCount((count) => count + 100)}
+                              className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+                            >
+                              Mostrar 100 más
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInspectedClientsVisibleCount(inspectedAgentClients.length)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-700"
+                            >
+                              Mostrar todos ({inspectedAgentClients.length})
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
