@@ -22,6 +22,7 @@ import {
   type PbxCall,
 } from '../pbx.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
+import { isInactiveSapClientCode } from '../sapInactivePortfolio.js';
 import { escalateByTipification } from './escalados.js';
 import {
   getTelegestionTipificationLabel,
@@ -466,11 +467,16 @@ export default async function handler(req: any, res: any) {
       const tipificationOutcome = telegestionOutcome(tipificationCode, values.gestionado);
       const rescheduleDate = validDateOnly(values.rescheduleDate);
 
+      const isAllowedInactiveFiller = !isGeneralPortfolioManagement
+        && Boolean(clientCode)
+        && !assignedCodes.has(clientCode)
+        && await isInactiveSapClientCode(country, clientCode);
+
       if (
         !sourceId
         || seenIds.has(sourceId)
         || !clientCode
-        || (!isGeneralPortfolioManagement && !assignedCodes.has(clientCode))
+        || (!isGeneralPortfolioManagement && !assignedCodes.has(clientCode) && !isAllowedInactiveFiller)
         || text(record.country).toUpperCase() !== country
         || !belongsToAuthenticatedAgent(record, context)
         || Number.isNaN(timestamp.getTime())
@@ -753,6 +759,39 @@ export default async function handler(req: any, res: any) {
 
     const codes = [...new Set(prepared.map((record) => record.clientCode))];
     const clientIdByCode = await loadClientIds(country, codes, context);
+    const missingCodesBeforeUpsert = codes.filter((code) => !clientIdByCode.has(code));
+    if (missingCodesBeforeUpsert.length > 0) {
+      const inactiveToCreate: Array<Record<string, unknown>> = [];
+      for (const code of missingCodesBeforeUpsert) {
+        if (await isInactiveSapClientCode(country, code)) {
+          const matching = prepared.find((record) => record.clientCode === code);
+          inactiveToCreate.push({
+            pais: country,
+            codigo: code,
+            nombre: matching?.makeInput.clientName || code,
+            total_deuda: 0,
+            dias_mora: 0,
+            rango_mora: '0-30',
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+      if (inactiveToCreate.length > 0) {
+        await supabaseRestRequest('clientes?on_conflict=pais,codigo', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify(inactiveToCreate),
+        }).catch(() => undefined);
+        const reloadedIds = await loadClientIds(
+          country,
+          inactiveToCreate.map((row) => String(row.codigo)),
+          context,
+        );
+        for (const [code, id] of reloadedIds.entries()) {
+          clientIdByCode.set(code, id);
+        }
+      }
+    }
     const missingClientCodes = codes.filter((code) => !clientIdByCode.has(code));
     const validPrepared = prepared.filter((record) => clientIdByCode.has(record.clientCode));
     skippedCount += prepared.length - validPrepared.length;

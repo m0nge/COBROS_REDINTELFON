@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  filterInactiveCandidatesForAgent,
   parseInactiveSapPayload,
   sortInactiveFillersByLowestMora,
 } from '../server/sapInactivePortfolio.ts';
@@ -368,4 +369,26 @@ test('restoreDailyAgendaSlotsFromSnapshot and mergeDailyReportRows replace unman
     merged.map((row) => row.clientCode),
     ['CL-ACTIVE-1', 'CL-LOW-30'],
   );
+});
+
+test('filterInactiveCandidatesForAgent excludes inactive clients owned by another agent and prioritizes own clients', () => {
+  const candidates = [
+    { code: 'CL003479', name: 'GEOVANY', status: 'Inactivo' as const, country: 'SV' as const },
+    { code: 'CL003415', name: 'CLIENTE NELSON', status: 'Inactivo' as const, country: 'SV' as const },
+    { code: 'CL003999', name: 'CLIENTE MIRNA', status: 'Inactivo' as const, country: 'SV' as const },
+    { code: 'CL004000', name: 'SIN ASIGNAR', status: 'Inactivo' as const, country: 'SV' as const },
+  ];
+  const owners = new Map<string, Set<string>>([
+    ['CL003479', new Set(['agent-nelson'])],
+    ['CL003415', new Set(['agent-nelson'])],
+    ['CL003999', new Set(['agent-mirna'])],
+  ]);
+
+  const filtered = filterInactiveCandidatesForAgent(candidates, owners, 'agent-mirna');
+  assert.deepEqual(
+    filtered.allowedCandidates.map((c) => c.code),
+    ['CL003999', 'CL004000'],
+  );
+  assert.deepEqual([...filtered.ownedByRequestingAgentCodes], ['CL003999']);
+  assert.deepEqual(filtered.otherAgentAssignedCodes, ['CL003479', 'CL003415']);
 });

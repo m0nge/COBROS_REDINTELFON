@@ -91,7 +91,16 @@ function identityAliases(value: unknown): string[] {
 }
 
 function ownerIdentities(client: SapCobrosClient): string[] {
-  return [client.codigocobros, client.gestor]
+  return [
+    client.codigocobros,
+    client.gestor,
+    client.Cobros,
+    client.cobros,
+    client.Gestor,
+    client.Agente,
+    client.agente,
+    client.SlpName,
+  ]
     .flatMap((value) => cleanText(value).split(/[;/|,]+/))
     .flatMap(identityAliases)
     .filter(Boolean);
@@ -132,6 +141,38 @@ export function mapSapPortfolioAssignments(
   for (const client of clients) {
     const clientCode = getSapClientCode(client);
     if (!clientCode || !isActiveSapCobrosClient(client)) continue;
+    const owners = ownerIdentities(client);
+    if (owners.length === 0) continue;
+    for (const agent of activeAgents) {
+      const identities = agentIdentities(agent);
+      if (owners.some((owner) => identities.some((identity) => matchesOwner(owner, identity)))) {
+        assignments.push({
+          pais: country,
+          codigo_cliente: clientCode,
+          agente_id: cleanText(agent.id),
+        });
+      }
+    }
+  }
+
+  return assignments;
+}
+
+export function mapAllSapPortfolioOwnerAssignments(
+  clients: SapCobrosClient[],
+  agents: SapPortfolioAgent[],
+  country: SapCountry,
+): SapPortfolioAssignment[] {
+  const activeAgents = agents.filter((agent) =>
+    String(agent.country || agent.pais || '').trim().toUpperCase() === country
+    && isActiveAgent(agent)
+    && cleanText(agent.id),
+  );
+  const assignments: SapPortfolioAssignment[] = [];
+
+  for (const client of clients) {
+    const clientCode = getSapClientCode(client);
+    if (!clientCode) continue;
     const owners = ownerIdentities(client);
     if (owners.length === 0) continue;
     for (const agent of activeAgents) {
