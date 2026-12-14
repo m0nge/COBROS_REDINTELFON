@@ -308,12 +308,15 @@ export default async function handler(req: any, res: any) {
       .map((item) => item.trim().toUpperCase())
       .filter(Boolean);
     try {
-      const fillers = await selectInactiveFillerClients(requestedCountry, needed, excludeCodes);
+      const result = await selectInactiveFillerClients(requestedCountry, needed, excludeCodes);
       return res.status(200).json({
         success: true,
         pais: requestedCountry,
-        count: fillers.length,
-        clients: fillers,
+        count: result.clients.length,
+        totalInactive: result.totalInactive,
+        cachedPositive: result.cachedPositive,
+        probed: result.probed,
+        clients: result.clients,
       });
     } catch (error) {
       const code = error instanceof Error ? error.message : 'SAP_INACTIVE_UNAVAILABLE';
