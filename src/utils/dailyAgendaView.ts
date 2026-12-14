@@ -439,12 +439,50 @@ export function restoreDailyAgendaSlotsFromSnapshot(
       if (isInactiveAgendaSlot(slot.callRoundLabel, slot.client)) continue;
       pushPlannedSlot(slot);
     }
-    for (const row of deferredInactiveRows) {
-      pushSnapshotRow(row);
-    }
+    // Among unmanaged inactive fillers (saved snapshot rows + freshly fetched fillers),
+    // always pick the lowest daysArrears first (e.g. 30 days before 365 days).
+    type InactiveCandidate =
+      | { kind: 'planned'; slot: ScheduledCallSlot; daysArrears: number; debt: number; code: string }
+      | { kind: 'row'; row: DailyReportRow; daysArrears: number; debt: number; code: string };
+    const inactiveCandidates: InactiveCandidate[] = [];
     for (const slot of plannedSlots) {
       if (!isInactiveAgendaSlot(slot.callRoundLabel, slot.client)) continue;
-      pushPlannedSlot(slot);
+      const daysArrears = Number(slot.client.daysArrears) || 0;
+      if (!(daysArrears > 0)) continue;
+      inactiveCandidates.push({
+        kind: 'planned',
+        slot,
+        daysArrears,
+        debt: Number(slot.client.totalDebt) || 0,
+        code: normalizeCode(slot.client.code),
+      });
+    }
+    for (const row of deferredInactiveRows) {
+      const code = normalizeCode(row.clientCode);
+      const planned = plannedByCode.get(code);
+      const liveClient = clientsByCode.get(code);
+      const daysArrears = Number(
+        planned?.client.daysArrears ?? liveClient?.daysArrears ?? row.daysArrears ?? 0,
+      );
+      if (!(daysArrears > 0)) continue;
+      inactiveCandidates.push({
+        kind: 'row',
+        row,
+        daysArrears,
+        debt: Number(planned?.client.totalDebt ?? liveClient?.totalDebt ?? row.balance ?? 0),
+        code,
+      });
+    }
+    inactiveCandidates.sort((left, right) =>
+      left.daysArrears - right.daysArrears
+      || right.debt - left.debt
+      || (left.kind === 'planned' ? 0 : 1) - (right.kind === 'planned' ? 0 : 1)
+      || left.code.localeCompare(right.code)
+    );
+    for (const candidate of inactiveCandidates) {
+      if (restored.length >= options.target) break;
+      if (candidate.kind === 'planned') pushPlannedSlot(candidate.slot);
+      else pushSnapshotRow(candidate.row);
     }
   }
 

@@ -28,10 +28,20 @@ interface InactiveSnapshot {
 
 const inactiveSnapshots = new Map<SapCountry, InactiveSnapshot>();
 const inactiveRefreshes = new Map<SapCountry, Promise<InactiveSnapshot>>();
+const inactiveBackgroundScans = new Map<SapCountry, Promise<void>>();
 
-const SAN_PROBE_CONCURRENCY = 10;
-const SAN_PROBE_MAX_CLIENTS = 120;
-const SAN_PROBE_BUDGET_MS = 15000;
+const SAN_PROBE_CONCURRENCY = 12;
+const SAN_PROBE_MAX_CLIENTS = 200;
+const SAN_PROBE_BUDGET_MS = 14000;
+const LOW_MORA_DAYS_THRESHOLD = 90;
+const BACKGROUND_SCAN_MAX_CLIENTS = 300;
+const BACKGROUND_SCAN_CONCURRENCY = 6;
+
+function cardCodeSortNumber(code: string): number {
+  const digits = String(code || '').replace(/\D/g, '');
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 export function clearSapInactivePortfolioCache(country?: SapCountry) {
   if (country) {
@@ -194,6 +204,63 @@ export interface InactiveFillerSelectionResult {
   probed: number;
 }
 
+async function persistInactiveSanUpserts(upsertRows: Array<Record<string, unknown>>): Promise<void> {
+  if (upsertRows.length === 0) return;
+  try {
+    for (let index = 0; index < upsertRows.length; index += 100) {
+      await supabaseRestRequest('clientes?on_conflict=pais,codigo', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(upsertRows.slice(index, index + 100)),
+      });
+    }
+  } catch {
+    // Non-fatal: caller still returns verified fillers for today.
+  }
+}
+
+function scheduleInactiveMoraBackgroundScan(
+  country: SapCountry,
+  remainingCandidates: SapInactiveClient[],
+): void {
+  if (remainingCandidates.length === 0 || inactiveBackgroundScans.has(country)) return;
+  const batch = remainingCandidates.slice(0, BACKGROUND_SCAN_MAX_CLIENTS);
+  const scan = (async () => {
+    const todayKey = getElSalvadorDateKey();
+    const upsertRows: Array<Record<string, unknown>> = [];
+    let cursor = 0;
+    const workers = Array.from(
+      { length: Math.min(BACKGROUND_SCAN_CONCURRENCY, batch.length) },
+      async () => {
+        while (cursor < batch.length) {
+          const current = batch[cursor++];
+          const invoices = await getInvoices(country, current.code);
+          if (!invoices) continue;
+          const sanSummary = summarizeSanPortfolioInvoices(invoices, todayKey);
+          if (!sanSummary) continue;
+          upsertRows.push({
+            pais: country,
+            codigo: current.code,
+            nombre: current.name,
+            total_deuda: sanSummary.totalDebt,
+            dias_mora: sanSummary.daysArrears,
+            rango_mora: sanSummary.moraRange,
+            updated_at: new Date().toISOString(),
+          });
+          if (upsertRows.length >= 100) {
+            await persistInactiveSanUpserts(upsertRows.splice(0, upsertRows.length));
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+    await persistInactiveSanUpserts(upsertRows);
+  })().finally(() => {
+    inactiveBackgroundScans.delete(country);
+  });
+  inactiveBackgroundScans.set(country, scan);
+}
+
 export async function selectInactiveFillerClients(
   country: SapCountry,
   neededCount: number,
@@ -215,11 +282,11 @@ export async function selectInactiveFillerClients(
 
   const byCode = new Map(candidates.map((client) => [client.code, client]));
   const verified = new Map<string, InactiveFillerClient>();
+  const freshlyCheckedZero = new Set<string>();
   const cachedPositive: Array<{ client: SapInactiveClient; daysArrears: number; totalDebt: number; moraRange: string }> = [];
   const seenInDb = new Set<string>();
 
-  // 1. Check Supabase `clientes` for cached positive-mora rows among inactive codes
-  //    (without discarding older `updated_at`, since inactive clients are outside the active daily sync).
+  // 1. Check Supabase `clientes` for cached rows among inactive codes.
   const candidateCodes = [...byCode.keys()];
   for (let index = 0; index < candidateCodes.length; index += 100) {
     const batch = candidateCodes.slice(index, index + 100);
@@ -255,6 +322,8 @@ export async function selectInactiveFillerClients(
           } else {
             cachedPositive.push({ client, daysArrears, totalDebt, moraRange });
           }
+        } else if (isFresh) {
+          freshlyCheckedZero.add(code);
         }
       }
     } catch {
@@ -262,22 +331,34 @@ export async function selectInactiveFillerClients(
     }
   }
 
-  // Prioritize cached positive-mora candidates (lowest mora first), then newest CardCodes first
-  // (recent inactive accounts are far more likely to have active recent mora than CL000005).
+  // Prioritize:
+  // 1) Stale cached positive-mora candidates with low mora (<= 180 days), lowest first
+  // 2) Unprobed newest CardCodes (numeric descending — newest inactive accounts have the lowest mora)
+  // 3) Remaining stale cached positive-mora candidates, lowest first
   cachedPositive.sort((left, right) => left.daysArrears - right.daysArrears);
+  const newestFirstCandidates = [...candidates].sort(
+    (left, right) => cardCodeSortNumber(right.code) - cardCodeSortNumber(left.code)
+      || right.code.localeCompare(left.code),
+  );
   const prioritizedToProbe: SapInactiveClient[] = [];
-  const queued = new Set<string>(verified.keys());
+  const queued = new Set<string>([...verified.keys(), ...freshlyCheckedZero]);
+
   for (const item of cachedPositive) {
-    if (!queued.has(item.client.code)) {
+    if (item.daysArrears <= 180 && !queued.has(item.client.code)) {
       queued.add(item.client.code);
       prioritizedToProbe.push(item.client);
     }
   }
-  const newestFirstCandidates = [...candidates].reverse();
   for (const client of newestFirstCandidates) {
     if (!queued.has(client.code) && !seenInDb.has(client.code)) {
       queued.add(client.code);
       prioritizedToProbe.push(client);
+    }
+  }
+  for (const item of cachedPositive) {
+    if (!queued.has(item.client.code)) {
+      queued.add(item.client.code);
+      prioritizedToProbe.push(item.client);
     }
   }
   for (const client of newestFirstCandidates) {
@@ -287,9 +368,18 @@ export async function selectInactiveFillerClients(
     }
   }
 
+  const countLowMoraVerified = () => {
+    let count = 0;
+    for (const client of verified.values()) {
+      if (client.daysArrears > 0 && client.daysArrears <= LOW_MORA_DAYS_THRESHOLD) count += 1;
+    }
+    return count;
+  };
+
   let probed = 0;
-  const desiredPoolSize = Math.max(target * 2, target + 10);
-  if (verified.size < target && prioritizedToProbe.length > 0) {
+  // Keep probing newer inactive clients even if we already have >= target 365-day accounts,
+  // until we find at least `target` low-mora accounts (<= 90 days) or exhaust the budget.
+  if (countLowMoraVerified() < target && prioritizedToProbe.length > 0) {
     const todayKey = getElSalvadorDateKey();
     const toProbe = prioritizedToProbe.slice(0, SAN_PROBE_MAX_CLIENTS);
     const deadline = Date.now() + SAN_PROBE_BUDGET_MS;
@@ -299,7 +389,11 @@ export async function selectInactiveFillerClients(
     const workers = Array.from(
       { length: Math.min(SAN_PROBE_CONCURRENCY, toProbe.length) },
       async () => {
-        while (cursor < toProbe.length && Date.now() < deadline && verified.size < desiredPoolSize) {
+        while (
+          cursor < toProbe.length
+          && Date.now() < deadline
+          && countLowMoraVerified() < target
+        ) {
           const current = toProbe[cursor++];
           probed += 1;
           const invoices = await getInvoices(country, current.code);
@@ -330,19 +424,10 @@ export async function selectInactiveFillerClients(
       },
     );
     await Promise.all(workers);
+    await persistInactiveSanUpserts(upsertRows);
 
-    if (upsertRows.length > 0) {
-      try {
-        for (let index = 0; index < upsertRows.length; index += 100) {
-          await supabaseRestRequest('clientes?on_conflict=pais,codigo', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-            body: JSON.stringify(upsertRows.slice(index, index + 100)),
-          });
-        }
-      } catch {
-        // Non-fatal: still return verified fillers for today.
-      }
+    if (countLowMoraVerified() < target && cursor < prioritizedToProbe.length) {
+      scheduleInactiveMoraBackgroundScan(country, prioritizedToProbe.slice(cursor));
     }
   }
 

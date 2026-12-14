@@ -1426,34 +1426,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       if (!isBusinessDayOfMonth(selectedYear, selectedMonth - 1, d)) continue;
       const dateKey = toDateKey(selectedYear, selectedMonth, d);
       const plannedSlots = workloadSchedule[d] || [];
-      const savedRows = dailyAgendaSnapshot.agentId === agent.id
-        && dailyAgendaSnapshot.dateKey === dateKey
-        ? dailyAgendaSnapshot.rows
-        : [];
-      const baseDaySlots = savedRows.length > 0
-        ? restoreDailyAgendaSlotsFromSnapshot(
-          savedRows,
-          plannedSlots,
-          countryClients,
-          d,
-          currentCountry,
-          {
-            target: dailyQuota,
-            completeToTarget: dateKey >= todayKey,
-          },
-        )
-        : plannedSlots;
-      let daySlots = baseDaySlots;
-      if (dateKey === todayKey && baseDaySlots.length < dailyQuota && inactiveFillerClients.length > 0) {
-        const existingCodes = new Set(baseDaySlots.map((slot) => slot.client.code.trim().toUpperCase()));
-        const appended = [...baseDaySlots];
-        for (const filler of inactiveFillerClients) {
-          if (appended.length >= dailyQuota) break;
-          const normalized = filler.code.trim().toUpperCase();
-          if (existingCodes.has(normalized)) continue;
-          existingCodes.add(normalized);
-          const turnNumber = appended.length + 1;
-          appended.push({
+      const inactivePlannedSlots: ScheduledCallSlot[] = (dateKey === todayKey && inactiveFillerClients.length > 0)
+        ? inactiveFillerClients.map((filler, index) => {
+          const turnNumber = plannedSlots.length + index + 1;
+          return {
             client: {
               ...filler,
               scheduledDay: d,
@@ -1463,6 +1439,42 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
             scheduledDay: d,
             callRound: 1,
             callRoundLabel: 'Cartera inactiva (menor mora)',
+            turnNumber,
+            timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+          };
+        })
+        : [];
+      const combinedPlannedSlots = inactivePlannedSlots.length > 0
+        ? [...plannedSlots, ...inactivePlannedSlots]
+        : plannedSlots;
+      const savedRows = dailyAgendaSnapshot.agentId === agent.id
+        && dailyAgendaSnapshot.dateKey === dateKey
+        ? dailyAgendaSnapshot.rows
+        : [];
+      let daySlots = savedRows.length > 0
+        ? restoreDailyAgendaSlotsFromSnapshot(
+          savedRows,
+          combinedPlannedSlots,
+          countryClients,
+          d,
+          currentCountry,
+          {
+            target: dailyQuota,
+            completeToTarget: dateKey >= todayKey,
+          },
+        )
+        : plannedSlots;
+      if (dateKey === todayKey && savedRows.length === 0 && daySlots.length < dailyQuota && inactivePlannedSlots.length > 0) {
+        const existingCodes = new Set(daySlots.map((slot) => slot.client.code.trim().toUpperCase()));
+        const appended = [...daySlots];
+        for (const slot of inactivePlannedSlots) {
+          if (appended.length >= dailyQuota) break;
+          const normalized = slot.client.code.trim().toUpperCase();
+          if (existingCodes.has(normalized)) continue;
+          existingCodes.add(normalized);
+          const turnNumber = appended.length + 1;
+          appended.push({
+            ...slot,
             turnNumber,
             timeSlot: BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
           });

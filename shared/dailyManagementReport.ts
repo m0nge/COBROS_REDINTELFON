@@ -111,7 +111,17 @@ export function mergeDailyReportRows(
     }
   }
 
-  for (const row of [...incomingActive, ...deferredInactiveRows, ...incomingInactive]) {
+  const lowestMoraInactive = [...incomingInactive, ...deferredInactiveRows].sort((left, right) => {
+    const leftMora = Number(left.daysArrears) || Number.POSITIVE_INFINITY;
+    const rightMora = Number(right.daysArrears) || Number.POSITIVE_INFINITY;
+    if (leftMora !== rightMora) return leftMora - rightMora;
+    const leftBalance = Number(left.balance) || 0;
+    const rightBalance = Number(right.balance) || 0;
+    if (leftBalance !== rightBalance) return rightBalance - leftBalance;
+    return normalizedClientCode(left).localeCompare(normalizedClientCode(right));
+  });
+
+  for (const row of [...incomingActive, ...lowestMoraInactive]) {
     const outsideAgenda = isOutsideAgendaRow(row)
       || assignedRows.length >= Math.max(0, target);
     if (outsideAgenda && row.classification === 'unmanaged') continue;

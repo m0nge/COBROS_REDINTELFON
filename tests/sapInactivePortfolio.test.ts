@@ -248,3 +248,124 @@ test('buildLatestExplicitRescheduleDates recognizes valid rescheduleDate even wh
 
   assert.equal(dates.get('CL-ISSS'), '2026-12-11');
 });
+
+test('restoreDailyAgendaSlotsFromSnapshot and mergeDailyReportRows replace unmanaged 365-day inactive fillers with lower-mora inactive fillers', () => {
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    [
+      {
+        turnNumber: 1,
+        clientCode: 'CL-ACTIVE-1',
+        clientName: 'Activo 1',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 45,
+        comment: '',
+        callRoundLabel: '1ª Llamada',
+        balance: 500,
+      },
+      {
+        turnNumber: 2,
+        clientCode: 'CL-OLD-365',
+        clientName: 'Inactivo Viejo 365',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 365,
+        comment: '',
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+        balance: 1500,
+      },
+    ],
+    [
+      {
+        client: {
+          code: 'CL-LOW-30',
+          name: 'Inactivo Reciente 30',
+          country: 'SV',
+          totalDebt: 400,
+          debtVerified: true,
+          daysArrears: 30,
+          moraRange: '0-30',
+          state: 'Pendiente',
+          isInactive: true,
+          status: 'Inactivo',
+          priority: 'Normal',
+          invoiceDate: '',
+          dueDate: '',
+        },
+        scheduledDay: 14,
+        callRound: 1,
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+        turnNumber: 2,
+        timeSlot: '08:30 AM',
+      },
+    ],
+    [],
+    14,
+    'SV',
+    { target: 2, completeToTarget: true },
+  );
+
+  assert.deepEqual(
+    restored.map((slot) => slot.client.code),
+    ['CL-ACTIVE-1', 'CL-LOW-30'],
+  );
+  assert.equal(restored[1].client.isInactive, true);
+
+  const merged = mergeDailyReportRows(
+    [
+      {
+        turnNumber: 1,
+        clientCode: 'CL-ACTIVE-1',
+        clientName: 'Activo 1',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 45,
+        comment: '',
+        callRoundLabel: '1ª Llamada',
+      },
+      {
+        turnNumber: 2,
+        clientCode: 'CL-OLD-365',
+        clientName: 'Inactivo Viejo 365',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 365,
+        comment: '',
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+      },
+    ],
+    [
+      {
+        turnNumber: 2,
+        clientCode: 'CL-LOW-30',
+        clientName: 'Inactivo Reciente 30',
+        classification: 'unmanaged',
+        managementType: '',
+        channel: '',
+        promiseDate: '',
+        amount: null,
+        daysArrears: 30,
+        comment: '',
+        callRoundLabel: 'Cartera inactiva (menor mora)',
+      },
+    ],
+    2,
+  );
+
+  assert.deepEqual(
+    merged.map((row) => row.clientCode),
+    ['CL-ACTIVE-1', 'CL-LOW-30'],
+  );
+});
