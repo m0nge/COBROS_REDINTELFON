@@ -595,3 +595,81 @@ test('verifyDuePromisesForClients automatically marks expired unpaid promises as
     else process.env.SAN_API_KEY = originalSanApiKey;
   }
 });
+
+test('verifyDuePromisesForClients verifies an agent promise even when a newer admin promise for the same client is already verified', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const originalSanApiKey = process.env.SAN_API_KEY;
+  process.env.SUPABASE_URL = 'https://supabase.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test-only';
+  process.env.SAN_API_KEY = 'san-key-test-only';
+
+  const patchedIds: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (method === 'PATCH' && url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      const idFilter = url.searchParams.get('id') || '';
+      patchedIds.push(idFilter);
+      return Response.json([]);
+    }
+    if (method !== 'GET') return Response.json([]);
+    if (url.pathname.endsWith('/rest/v1/bitacora_gestiones')) {
+      return Response.json([
+        {
+          id: 'admin-promise-newer',
+          cliente_id: 'client-isss',
+          acuerdo: 'Promesa de Pago',
+          monto_comprometido: 7498.6,
+          fecha_limite_pago: '2026-12-04',
+          created_at: '2026-12-02T22:00:34.000Z',
+          valores_dinamicos: {
+            scheduledForDate: '2026-12-02',
+            periodMonth: '2026-12',
+            promiseVerificationStatus: 'unpaid',
+          },
+          clientes: { codigo: 'CL000106', pais: 'SV' },
+        },
+        {
+          id: 'agent-promise-older',
+          cliente_id: 'client-isss',
+          acuerdo: 'Negociación de Cuotas',
+          monto_comprometido: 1400,
+          fecha_limite_pago: '2026-12-04',
+          created_at: '2026-12-02T14:51:33.000Z',
+          valores_dinamicos: {
+            scheduledForDate: '2026-12-02',
+            periodMonth: '2026-12',
+          },
+          clientes: { codigo: 'CL000106', pais: 'SV' },
+        },
+      ]);
+    }
+    if (url.hostname.includes('san') || url.pathname.includes('facturas') || url.searchParams.has('codigo')) {
+      return Response.json([
+        {
+          fechaEmision: '2026-11-01',
+          fechavence: '2026-11-15',
+          estado: 'PENDIENTE',
+          valordoc: '8998.32',
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  try {
+    const result = await verifyDuePromisesForClients('SV', ['CL000106'], '2026-12-14');
+    assert.deepEqual(result, { checked: 1, paid: 0, unpaid: 1, unavailable: 0 });
+    assert.deepEqual(patchedIds, ['eq.agent-promise-older']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+    if (originalSanApiKey === undefined) delete process.env.SAN_API_KEY;
+    else process.env.SAN_API_KEY = originalSanApiKey;
+  }
+});
