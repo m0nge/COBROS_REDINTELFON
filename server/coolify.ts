@@ -17,6 +17,7 @@ import { listPbxCallsHandler, pbxAudioHandler } from './routes/pbxCalls';
 import { startDailySapCobrosSync } from './dailySapCobrosSync.js';
 import dailyReportSnapshotHandler from './routes/dailyReportSnapshot.js';
 import { startDailyManagementReportJob } from './dailyManagementReports.js';
+import { startDuePromiseReconciliationJob } from './paymentReconciliation.js';
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -59,5 +60,6 @@ server.on('error', (error) => {
 
 startDailySapCobrosSync();
 startDailyManagementReportJob();
+startDuePromiseReconciliationJob();
 
 export default app;

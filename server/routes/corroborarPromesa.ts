@@ -72,25 +72,30 @@ export default async function handler(req: any, res: any) {
     const promiseParams = new URLSearchParams({
       select: 'id,fecha_limite_pago,created_at,valores_dinamicos',
       cliente_id: `eq.${clientId}`,
-      contacto_exitoso: 'eq.Si',
+      contacto_exitoso: 'in.("Si","Sí")',
       validacion_exitosa: 'eq.true',
       acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
       fecha_limite_pago: 'not.is.null',
       order: 'created_at.desc,id.desc',
-      limit: '1',
+      limit: '25',
     });
     const { body: promiseRows } = await supabaseRestRequest(
       `bitacora_gestiones?${promiseParams}`,
       {},
       context,
     );
-    const promise = Array.isArray(promiseRows) ? promiseRows[0] : null;
+    const allPromises = Array.isArray(promiseRows) ? promiseRows : [];
+    const today = getElSalvadorDateKey();
+    const duePromises = allPromises.filter((row) => {
+      const date = String(row?.fecha_limite_pago || '').slice(0, 10);
+      return Boolean(row?.id) && /^\d{4}-\d{2}-\d{2}$/.test(date) && isPromiseVerificationDue(date, today);
+    });
+    const promise = duePromises[0] || allPromises[0] || null;
     if (!promise?.id || !promise.fecha_limite_pago) {
       throw new ApiAuthError('No hay una promesa de pago vigente para corroborar.', 404, 'PROMISE_NOT_FOUND');
     }
 
     const promiseDate = String(promise.fecha_limite_pago).slice(0, 10);
-    const today = getElSalvadorDateKey();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(promiseDate)) {
       throw new ApiAuthError('La fecha de la promesa no es válida.', 409, 'PROMISE_DATE_INVALID');
     }
@@ -142,25 +147,29 @@ export default async function handler(req: any, res: any) {
       context,
     );
 
-    const values = promise.valores_dinamicos && typeof promise.valores_dinamicos === 'object'
-      ? promise.valores_dinamicos as Record<string, unknown>
-      : {};
-    await supabaseRestRequest(
-      `bitacora_gestiones?id=eq.${encodeURIComponent(String(promise.id))}`,
-      {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({
-          valores_dinamicos: {
-            ...values,
-            promiseVerificationStatus: recovered ? 'paid' : 'unpaid',
-            promiseVerifiedAt: verifiedAt,
-            promiseVerifiedAmount: recovered ? verification.amount : 0,
-          },
-        }),
-      },
-      context,
-    );
+    const promisesToUpdate = duePromises.filter((row) => getPromiseReconciliationMonth(row) === month);
+    const targets = promisesToUpdate.length > 0 ? promisesToUpdate : [promise];
+    for (const target of targets) {
+      const values = target.valores_dinamicos && typeof target.valores_dinamicos === 'object'
+        ? target.valores_dinamicos as Record<string, unknown>
+        : {};
+      await supabaseRestRequest(
+        `bitacora_gestiones?id=eq.${encodeURIComponent(String(target.id))}`,
+        {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            valores_dinamicos: {
+              ...values,
+              promiseVerificationStatus: recovered ? 'paid' : 'unpaid',
+              promiseVerifiedAt: verifiedAt,
+              promiseVerifiedAmount: recovered ? verification.amount : 0,
+            },
+          }),
+        },
+        context,
+      );
+    }
 
     if (recovered) await closeOpenEscalationsForClient(clientId, context);
 
