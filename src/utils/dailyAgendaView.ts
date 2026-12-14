@@ -298,6 +298,15 @@ export function buildDailyAgendaDisplaySlots(
   return [...assignedSlots, ...extraManagedSlots];
 }
 
+function isInactiveAgendaSlot(
+  callRoundLabel?: string | null,
+  client?: Partial<Client> | null,
+): boolean {
+  if (client?.isInactive === true) return true;
+  if (String(client?.status || client?.estatus || '').toUpperCase().includes('INACT')) return true;
+  return String(callRoundLabel || '').toLowerCase().includes('inactiva');
+}
+
 export function restoreDailyAgendaSlotsFromSnapshot(
   rows: DailyReportRow[],
   plannedSlots: ScheduledCallSlot[],
@@ -320,25 +329,26 @@ export function restoreDailyAgendaSlotsFromSnapshot(
   );
   const seenCodes = new Set<string>();
   const restored: ScheduledCallSlot[] = [];
+  const deferredInactiveRows: DailyReportRow[] = [];
   const orderedRows = rows.slice().sort((left, right) => left.turnNumber - right.turnNumber);
 
-  for (const row of orderedRows) {
-    if (options.target !== undefined && restored.length >= options.target) break;
+  const pushSnapshotRow = (row: DailyReportRow) => {
+    if (options.target !== undefined && restored.length >= options.target) return;
     const code = normalizeCode(row.clientCode);
-    if (!code || seenCodes.has(code)) continue;
-    if (row.outsideAgenda === true) continue;
+    if (!code || seenCodes.has(code)) return;
+    if (row.outsideAgenda === true) return;
     const planned = plannedByCode.get(code);
     const liveClient = clientsByCode.get(code);
     const effectiveDaysArrears = Number(
       planned?.client.daysArrears ?? liveClient?.daysArrears ?? row.daysArrears ?? 0,
     );
-    if (!(effectiveDaysArrears > 0)) continue;
+    if (!(effectiveDaysArrears > 0)) return;
 
     const daysArrears = row.daysArrears ?? 0;
     const balance = row.balance === null || row.balance === undefined
       ? null
       : Number(row.balance);
-    const client = planned?.client || clientsByCode.get(code) || {
+    const baseClient = planned?.client || clientsByCode.get(code) || {
       code,
       name: row.clientName || code,
       country,
@@ -356,14 +366,26 @@ export function restoreDailyAgendaSlotsFromSnapshot(
     const callRoundLabel = planned?.callRoundLabel
       || row.callRoundLabel
       || 'Asignación conservada';
-    restored.push({
-      ...(planned || {}),
-      client: {
-        ...client,
+    const inactive = isInactiveAgendaSlot(callRoundLabel, baseClient);
+    const client: Client = inactive
+      ? {
+        ...baseClient,
+        isInactive: true,
+        status: 'Inactivo',
+        estatus: 'Inactivo',
         scheduledDay: selectedDay,
         callRound,
         callRoundLabel,
-      },
+      }
+      : {
+        ...baseClient,
+        scheduledDay: selectedDay,
+        callRound,
+        callRoundLabel,
+      };
+    restored.push({
+      ...(planned || {}),
+      client,
       scheduledDay: selectedDay,
       callRound,
       callRoundLabel,
@@ -371,26 +393,58 @@ export function restoreDailyAgendaSlotsFromSnapshot(
       timeSlot: planned?.timeSlot || BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
     });
     seenCodes.add(code);
+  };
+
+  for (const row of orderedRows) {
+    if (options.target !== undefined && restored.length >= options.target) break;
+    const code = normalizeCode(row.clientCode);
+    const planned = plannedByCode.get(code);
+    const label = planned?.callRoundLabel || row.callRoundLabel;
+    if (
+      options.completeToTarget
+      && row.classification === 'unmanaged'
+      && isInactiveAgendaSlot(label, planned?.client)
+    ) {
+      deferredInactiveRows.push(row);
+      continue;
+    }
+    pushSnapshotRow(row);
   }
 
+  const pushPlannedSlot = (slot: ScheduledCallSlot) => {
+    if (options.target !== undefined && restored.length >= options.target) return;
+    const code = normalizeCode(slot.client.code);
+    if (
+      !code
+      || seenCodes.has(code)
+      || Number(slot.client.daysArrears) <= 0
+    ) return;
+    const turnNumber = restored.length + 1;
+    const inactive = isInactiveAgendaSlot(slot.callRoundLabel, slot.client);
+    restored.push({
+      ...slot,
+      client: inactive
+        ? { ...slot.client, isInactive: true, status: 'Inactivo', estatus: 'Inactivo', scheduledDay: selectedDay }
+        : { ...slot.client, scheduledDay: selectedDay },
+      scheduledDay: selectedDay,
+      turnNumber,
+      timeSlot: slot.timeSlot || BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
+    });
+    seenCodes.add(code);
+  };
+
   if (options.completeToTarget && options.target !== undefined) {
+    // Active planned slots always take priority over unmanaged inactive fillers.
     for (const slot of plannedSlots) {
-      if (restored.length >= options.target) break;
-      const code = normalizeCode(slot.client.code);
-      if (
-        !code
-        || seenCodes.has(code)
-        || Number(slot.client.daysArrears) <= 0
-      ) continue;
-      const turnNumber = restored.length + 1;
-      restored.push({
-        ...slot,
-        client: { ...slot.client, scheduledDay: selectedDay },
-        scheduledDay: selectedDay,
-        turnNumber,
-        timeSlot: slot.timeSlot || BUSINESS_HOURS_SLOTS[(turnNumber - 1) % BUSINESS_HOURS_SLOTS.length],
-      });
-      seenCodes.add(code);
+      if (isInactiveAgendaSlot(slot.callRoundLabel, slot.client)) continue;
+      pushPlannedSlot(slot);
+    }
+    for (const row of deferredInactiveRows) {
+      pushSnapshotRow(row);
+    }
+    for (const slot of plannedSlots) {
+      if (!isInactiveAgendaSlot(slot.callRoundLabel, slot.client)) continue;
+      pushPlannedSlot(slot);
     }
   }
 

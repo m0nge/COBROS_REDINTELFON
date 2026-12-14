@@ -34,6 +34,10 @@ function isOutsideAgendaRow(row: DailyReportRow): boolean {
     );
 }
 
+function isInactiveFillerRow(row: DailyReportRow): boolean {
+  return String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+}
+
 export function mergeDailyReportRows(
   existingRows: DailyReportRow[],
   incomingRows: DailyReportRow[],
@@ -45,6 +49,7 @@ export function mergeDailyReportRows(
       .filter(([code]) => Boolean(code)),
   );
   const assignedRows: DailyReportRow[] = [];
+  const deferredInactiveRows: DailyReportRow[] = [];
   const outsideRows: DailyReportRow[] = [];
   const seenCodes = new Set<string>();
 
@@ -78,16 +83,19 @@ export function mergeDailyReportRows(
       turnNumber: existing.turnNumber,
       callRoundLabel: existing.callRoundLabel || row.callRoundLabel,
     };
-    if (
-      isOutsideAgendaRow(preservedRow)
-      || assignedRows.length >= Math.max(0, target)
-    ) {
+    if (isOutsideAgendaRow(preservedRow)) {
+      outsideRows.push({ ...preservedRow, outsideAgenda: true });
+    } else if (isInactiveFillerRow(preservedRow) && preservedRow.classification === 'unmanaged') {
+      deferredInactiveRows.push({ ...preservedRow, outsideAgenda: false });
+    } else if (assignedRows.length >= Math.max(0, target)) {
       outsideRows.push({ ...preservedRow, outsideAgenda: true });
     } else {
       assignedRows.push({ ...preservedRow, outsideAgenda: false });
     }
   }
 
+  const incomingActive: DailyReportRow[] = [];
+  const incomingInactive: DailyReportRow[] = [];
   for (const row of incomingRows) {
     const code = normalizedClientCode(row);
     if (!code || seenCodes.has(code)) continue;
@@ -96,6 +104,14 @@ export function mergeDailyReportRows(
       && !(Number(row.daysArrears) > 0)
     ) continue;
     seenCodes.add(code);
+    if (isInactiveFillerRow(row) && row.classification === 'unmanaged') {
+      incomingInactive.push(row);
+    } else {
+      incomingActive.push(row);
+    }
+  }
+
+  for (const row of [...incomingActive, ...deferredInactiveRows, ...incomingInactive]) {
     const outsideAgenda = isOutsideAgendaRow(row)
       || assignedRows.length >= Math.max(0, target);
     if (outsideAgenda && row.classification === 'unmanaged') continue;

@@ -178,14 +178,24 @@ export interface FutureAgendaManagementRecord {
   countable: boolean;
 }
 
+function hasExplicitRescheduleDate(record: FutureAgendaManagementRecord): boolean {
+  const date = String(record.rescheduleDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const agreement = String(record.agreement || '').toLocaleLowerCase();
+  const isPaymentOrPromise = record.paymentOutcome === 'payment_received'
+    || agreement.includes('pago realizado')
+    || agreement.includes('promesa')
+    || agreement.includes('negociación');
+  return record.status === 'Reprogramado' || !isPaymentOrPromise;
+}
+
 export function buildLatestExplicitRescheduleDates(
   records: Iterable<FutureAgendaManagementRecord>,
   monthKey: string,
 ): Map<string, string | null> {
   const latestByClient = new Map<string, FutureAgendaManagementRecord>();
   for (const record of records) {
-    const hasExplicitReschedule = record.status === 'Reprogramado'
-      && /^\d{4}-\d{2}-\d{2}$/.test(String(record.rescheduleDate || '').slice(0, 10));
+    const hasExplicitReschedule = hasExplicitRescheduleDate(record);
     if (!record.countable && !hasExplicitReschedule) continue;
     const code = String(record.clientCode || '').trim().toUpperCase();
     if (!code) continue;
@@ -199,8 +209,7 @@ export function buildLatestExplicitRescheduleDates(
   latestByClient.forEach((record, code) => {
     const date = String(record.rescheduleDate || '').slice(0, 10);
     rescheduleDates.set(code, (
-      record.status === 'Reprogramado'
-      && /^\d{4}-\d{2}-\d{2}$/.test(date)
+      hasExplicitRescheduleDate(record)
       && date.slice(0, 7) === monthKey
     ) ? date : null);
   });
@@ -301,8 +310,7 @@ export function buildPromiseUnavailableCodes(
 ): Set<string> {
   const latestByClient = new Map<string, FutureAgendaManagementRecord>();
   for (const record of records) {
-    const hasExplicitReschedule = record.status === 'Reprogramado'
-      && /^\d{4}-\d{2}-\d{2}$/.test(String(record.rescheduleDate || '').slice(0, 10));
+    const hasExplicitReschedule = hasExplicitRescheduleDate(record);
     if (!record.countable && !hasExplicitReschedule) continue;
     const code = String(record.clientCode || '').trim().toUpperCase();
     if (!code) continue;
@@ -763,7 +771,7 @@ export function selectDailyAgendaRefillCandidates<T extends DailyAgendaCandidate
       return !selectedCodes.has(client.code)
         && !options.unavailableCodes.has(client.code)
         && !options.completedDailySlotKeys.has(`${options.dateKey}:${client.code}`)
-        && (!explicitDate || explicitDate === options.dateKey);
+        && (!explicitDate || explicitDate <= options.dateKey);
     })
     .sort((left, right) =>
       Number(options.priorityCodes?.has(right.code) || false)
