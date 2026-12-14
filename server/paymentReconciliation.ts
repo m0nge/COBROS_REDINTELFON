@@ -971,7 +971,10 @@ export async function verifyDuePromisesForClients(
     agreementRows.push(...(page as PromiseRecord[]));
   }
 
-  const unverifiedDuePromises = latestPromiseRows(agreementRows).filter((row) => {
+  // Keep every unverified due promise row per client (e.g. both an agent's
+  // promise and a later admin promise on an escalated account) so separating
+  // admin and agent histories never leaves an agent's due promise unverified.
+  const unverifiedDuePromises = agreementRows.filter((row) => {
     const promiseDate = String(row.fecha_limite_pago || '').slice(0, 10);
     if (!isPromiseVerificationDue(promiseDate, todayKey)) return false;
     const status = String(row.valores_dinamicos?.promiseVerificationStatus || '');
@@ -980,6 +983,18 @@ export async function verifyDuePromisesForClients(
   if (unverifiedDuePromises.length === 0) {
     return { checked: 0, paid: 0, unpaid: 0, unavailable: 0 };
   }
+
+  const promisesByClientMonth = new Map<string, PromiseRecord[]>();
+  unverifiedDuePromises.forEach((row) => {
+    const clientCode = String(row.clientes?.codigo || '').trim().toUpperCase();
+    const rowCountry = row.clientes?.pais;
+    const month = getPromiseReconciliationMonth(row);
+    if (!clientCode || (rowCountry !== 'SV' && rowCountry !== 'GT') || !month) return;
+    const key = `${rowCountry}:${clientCode}:${month}`;
+    const list = promisesByClientMonth.get(key) || [];
+    list.push(row);
+    promisesByClientMonth.set(key, list);
+  });
 
   const groups = groupPromises(unverifiedDuePromises);
   let checked = 0;
@@ -1028,16 +1043,21 @@ export async function verifyDuePromisesForClients(
       const invoiceMonth = getPreviousInvoiceMonth(month);
       const monthCheck = verifySanPromiseInvoicesForMonth(invoices, invoiceMonth, todayKey);
       if (monthCheck.status === 'not_due') continue;
-      if (monthCheck.status === 'unknown' || !group.latestPromise) {
+      const monthPromises = promisesByClientMonth.get(
+        `${group.country}:${group.clientCode.trim().toUpperCase()}:${month}`,
+      ) || (group.latestPromise ? [group.latestPromise] : []);
+      if (monthCheck.status === 'unknown' || monthPromises.length === 0) {
         unavailable += 1;
         continue;
       }
-      promiseChecks.push({
-        promise: group.latestPromise,
-        status: monthCheck.status,
-        amount: monthCheck.amount,
-        verifiedAt,
-      });
+      for (const promise of monthPromises) {
+        promiseChecks.push({
+          promise,
+          status: monthCheck.status,
+          amount: monthCheck.amount,
+          verifiedAt,
+        });
+      }
       if (monthCheck.status === 'unpaid') {
         unpaid += 1;
         stateRows.push({
