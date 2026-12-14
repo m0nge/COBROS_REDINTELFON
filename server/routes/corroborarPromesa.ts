@@ -72,7 +72,7 @@ export default async function handler(req: any, res: any) {
     const promiseParams = new URLSearchParams({
       select: 'id,fecha_limite_pago,created_at,valores_dinamicos',
       cliente_id: `eq.${clientId}`,
-      contacto_exitoso: 'in.("Si","Sí")',
+      contacto_exitoso: 'eq.Si',
       validacion_exitosa: 'eq.true',
       acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
       fecha_limite_pago: 'not.is.null',

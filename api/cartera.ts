@@ -317,8 +317,16 @@ export default async function handler(req: any, res: any) {
       .split(',')
       .map((item) => item.trim().toUpperCase())
       .filter(Boolean);
+    const requestingAgentId = fillerContext.agent.rol === 'admin'
+      ? String(req.query?.agente_id || '').trim() || undefined
+      : fillerContext.agent.id;
     try {
-      const result = await selectInactiveFillerClients(requestedCountry, needed, excludeCodes);
+      const result = await selectInactiveFillerClients(
+        requestedCountry,
+        needed,
+        excludeCodes,
+        requestingAgentId,
+      );
       return res.status(200).json({
         success: true,
         pais: requestedCountry,
@@ -327,6 +335,7 @@ export default async function handler(req: any, res: any) {
         cachedPositive: result.cachedPositive,
         probed: result.probed,
         clients: result.clients,
+        otherAgentAssignedCodes: result.otherAgentAssignedCodes,
       });
     } catch (error) {
       const code = error instanceof Error ? error.message : 'SAP_INACTIVE_UNAVAILABLE';

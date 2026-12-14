@@ -1,13 +1,20 @@
 import { getElSalvadorDateKey } from './managementDates.js';
 import { getInvoices, summarizeSanPortfolioInvoices } from './paymentReconciliation.js';
 import { supabaseRestRequest } from './supabaseAuth.js';
-import type { SapCountry } from './sapCobrosPortfolio.js';
+import {
+  getSapCobrosPortfolio,
+  mapAllSapPortfolioOwnerAssignments,
+  type SapCountry,
+  type SapPortfolioAgent,
+} from './sapCobrosPortfolio.js';
 
 export interface SapInactiveClient {
   code: string;
   name: string;
   status: 'Inactivo';
   country: SapCountry;
+  codigocobros?: string;
+  gestor?: string;
 }
 
 export interface InactiveFillerClient extends SapInactiveClient {
@@ -88,11 +95,19 @@ export function parseInactiveSapPayload(
     const name = String(
       record.CardName || record.cardName || record.Nombre || record.nombre || record.name || code,
     ).trim();
+    const codigocobros = String(
+      record.codigocobros || record.CodigoCobros || record.Cobros || record.cobros || '',
+    ).trim();
+    const gestor = String(
+      record.gestor || record.Gestor || record.Agente || record.agente || record.SlpName || '',
+    ).trim();
     clients.push({
       code,
       name: name || code,
       status: 'Inactivo',
       country,
+      ...(codigocobros ? { codigocobros } : {}),
+      ...(gestor ? { gestor } : {}),
     });
   }
   return clients;
@@ -202,6 +217,109 @@ export interface InactiveFillerSelectionResult {
   totalInactive: number;
   cachedPositive: number;
   probed: number;
+  otherAgentAssignedCodes: string[];
+}
+
+export function filterInactiveCandidatesForAgent(
+  candidates: SapInactiveClient[],
+  ownerAgentIdsByCode: Map<string, Set<string>>,
+  requestingAgentId?: string,
+): {
+  allowedCandidates: SapInactiveClient[];
+  ownedByRequestingAgentCodes: Set<string>;
+  otherAgentAssignedCodes: string[];
+} {
+  const normalizedAgentId = String(requestingAgentId || '').trim();
+  const allowedCandidates: SapInactiveClient[] = [];
+  const ownedByRequestingAgentCodes = new Set<string>();
+  const otherAgentAssignedCodes: string[] = [];
+
+  for (const client of candidates) {
+    const owners = ownerAgentIdsByCode.get(client.code);
+    if (normalizedAgentId && owners && owners.size > 0) {
+      if (owners.has(normalizedAgentId)) {
+        ownedByRequestingAgentCodes.add(client.code);
+        allowedCandidates.push(client);
+      } else {
+        otherAgentAssignedCodes.push(client.code);
+      }
+      continue;
+    }
+    allowedCandidates.push(client);
+  }
+
+  return { allowedCandidates, ownedByRequestingAgentCodes, otherAgentAssignedCodes };
+}
+
+async function loadInactiveOwnerAgentIdsByCode(
+  country: SapCountry,
+  inactiveClients: SapInactiveClient[],
+): Promise<Map<string, Set<string>>> {
+  const ownersByCode = new Map<string, Set<string>>();
+  const addOwner = (codeRaw: unknown, agentIdRaw: unknown) => {
+    const code = String(codeRaw || '').trim().toUpperCase();
+    const agentId = String(agentIdRaw || '').trim();
+    if (!code || !agentId) return;
+    const set = ownersByCode.get(code) || new Set<string>();
+    set.add(agentId);
+    ownersByCode.set(code, set);
+  };
+
+  try {
+    const [assignmentsResp, agentsResp, sapPortfolio] = await Promise.all([
+      supabaseRestRequest(
+        `asignaciones_clientes?${new URLSearchParams({
+          select: 'codigo_cliente,agente_id',
+          pais: `eq.${country}`,
+          limit: '10000',
+        }).toString()}`,
+      ).catch(() => ({ body: [] })),
+      supabaseRestRequest(
+        `agentes?${new URLSearchParams({
+          select: 'id,nombre,email,rol,estado,pais',
+          pais: `eq.${country}`,
+          rol: 'eq.agente',
+          estado: 'eq.activo',
+          limit: '200',
+        }).toString()}`,
+      ).catch(() => ({ body: [] })),
+      getSapCobrosPortfolio(country).catch(() => null),
+    ]);
+
+    if (Array.isArray(assignmentsResp.body)) {
+      for (const row of assignmentsResp.body as Array<Record<string, unknown>>) {
+        addOwner(row.codigo_cliente, row.agente_id);
+      }
+    }
+
+    const activeAgents: SapPortfolioAgent[] = Array.isArray(agentsResp.body)
+      ? (agentsResp.body as SapPortfolioAgent[])
+      : [];
+
+    if (activeAgents.length > 0) {
+      if (sapPortfolio?.clients?.length) {
+        for (const assignment of mapAllSapPortfolioOwnerAssignments(sapPortfolio.clients, activeAgents, country)) {
+          addOwner(assignment.codigo_cliente, assignment.agente_id);
+        }
+      }
+      const inactiveWithOwner = inactiveClients
+        .filter((client) => client.codigocobros || client.gestor)
+        .map((client) => ({
+          codigo: client.code,
+          codigocobros: client.codigocobros || '',
+          gestor: client.gestor || '',
+        }));
+      if (inactiveWithOwner.length > 0) {
+        for (const assignment of mapAllSapPortfolioOwnerAssignments(inactiveWithOwner, activeAgents, country)) {
+          addOwner(assignment.codigo_cliente, assignment.agente_id);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: fall back to whatever ownership records were loaded.
+  }
+
+  return ownersByCode;
 }
 
 async function persistInactiveSanUpserts(upsertRows: Array<Record<string, unknown>>): Promise<void> {
@@ -265,19 +383,34 @@ export async function selectInactiveFillerClients(
   country: SapCountry,
   neededCount: number,
   excludeCodes: Iterable<string> = [],
+  requestingAgentId?: string,
 ): Promise<InactiveFillerSelectionResult> {
   const target = Math.max(0, Math.min(40, Math.floor(neededCount)));
   if (target === 0) {
-    return { clients: [], totalInactive: 0, cachedPositive: 0, probed: 0 };
+    return { clients: [], totalInactive: 0, cachedPositive: 0, probed: 0, otherAgentAssignedCodes: [] };
   }
 
   const excluded = new Set(
     [...excludeCodes].map((code) => String(code || '').trim().toUpperCase()).filter(Boolean),
   );
   const snapshot = await getSapInactivePortfolio(country);
-  const candidates = snapshot.clients.filter((client) => !excluded.has(client.code));
+  const ownerAgentIdsByCode = requestingAgentId
+    ? await loadInactiveOwnerAgentIdsByCode(country, snapshot.clients)
+    : new Map<string, Set<string>>();
+  const {
+    allowedCandidates,
+    ownedByRequestingAgentCodes,
+    otherAgentAssignedCodes,
+  } = filterInactiveCandidatesForAgent(snapshot.clients, ownerAgentIdsByCode, requestingAgentId);
+  const candidates = allowedCandidates.filter((client) => !excluded.has(client.code));
   if (candidates.length === 0) {
-    return { clients: [], totalInactive: snapshot.clients.length, cachedPositive: 0, probed: 0 };
+    return {
+      clients: [],
+      totalInactive: snapshot.clients.length,
+      cachedPositive: 0,
+      probed: 0,
+      otherAgentAssignedCodes,
+    };
   }
 
   const byCode = new Map(candidates.map((client) => [client.code, client]));
@@ -431,10 +564,19 @@ export async function selectInactiveFillerClients(
     }
   }
 
+  const sortedVerified = sortInactiveFillersByLowestMora(verified.values());
+  const ownedFirst = ownedByRequestingAgentCodes.size > 0
+    ? [
+        ...sortedVerified.filter((client) => ownedByRequestingAgentCodes.has(client.code)),
+        ...sortedVerified.filter((client) => !ownedByRequestingAgentCodes.has(client.code)),
+      ]
+    : sortedVerified;
+
   return {
-    clients: sortInactiveFillersByLowestMora(verified.values()).slice(0, target),
+    clients: ownedFirst.slice(0, target),
     totalInactive: snapshot.clients.length,
     cachedPositive: cachedPositive.length,
     probed,
+    otherAgentAssignedCodes,
   };
 }

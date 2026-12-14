@@ -264,6 +264,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalatingCode, setEscalatingCode] = useState('');
   const [escalationMessage, setEscalationMessage] = useState('');
   const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
+  const [otherAgentInactiveCodes, setOtherAgentInactiveCodes] = useState<Set<string>>(() => new Set());
   const [inactiveFillerNote, setInactiveFillerNote] = useState('');
   useEffect(() => {
     if (readOnly) return;
@@ -1447,10 +1448,18 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const combinedPlannedSlots = inactivePlannedSlots.length > 0
         ? [...plannedSlots, ...inactivePlannedSlots]
         : plannedSlots;
-      const savedRows = dailyAgendaSnapshot.agentId === agent.id
+      const rawSavedRows = dailyAgendaSnapshot.agentId === agent.id
         && dailyAgendaSnapshot.dateKey === dateKey
         ? dailyAgendaSnapshot.rows
         : [];
+      const savedRows = dateKey >= todayKey && otherAgentInactiveCodes.size > 0
+        ? rawSavedRows.filter((row) => {
+          const code = String(row.clientCode || '').trim().toUpperCase();
+          const isUnmanagedInactive = row.classification === 'unmanaged'
+            && String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+          return !(isUnmanagedInactive && otherAgentInactiveCodes.has(code));
+        })
+        : rawSavedRows;
       let daySlots = savedRows.length > 0
         ? restoreDailyAgendaSlotsFromSnapshot(
           savedRows,
@@ -1496,11 +1505,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     dailyQuota,
     todayKey,
     inactiveFillerClients,
+    otherAgentInactiveCodes,
   ]);
 
   useEffect(() => {
     if (!monthlyStateLoaded || selectedMonthKey !== currentMonthKey) {
       setInactiveFillerClients([]);
+      setOtherAgentInactiveCodes(new Set());
       return;
     }
     const todayDayNumber = Number(todayKey.slice(8, 10));
@@ -1508,6 +1519,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const missing = Math.max(0, dailyQuota - plannedTodaySlots.length);
     if (missing === 0) {
       setInactiveFillerClients([]);
+      setOtherAgentInactiveCodes(new Set());
       return;
     }
     let cancelled = false;
@@ -1518,6 +1530,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const params = new URLSearchParams({
       action: 'inactivos-relleno',
       pais: currentCountry,
+      agente_id: agent.id,
       faltantes: String(missing),
       excluir: [...excludeCodes].slice(0, 250).join(','),
     });
@@ -1525,6 +1538,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       .then((response) => response.json().catch(() => ({})))
       .then((payload) => {
         if (cancelled) return;
+        const blocked = Array.isArray(payload?.otherAgentAssignedCodes)
+          ? new Set<string>(
+              payload.otherAgentAssignedCodes
+                .map((code: unknown) => String(code || '').trim().toUpperCase())
+                .filter(Boolean),
+            )
+          : new Set<string>();
+        setOtherAgentInactiveCodes(blocked);
         const rows = Array.isArray(payload?.clients) ? payload.clients : [];
         const mapped: Client[] = rows.map((row: Record<string, unknown>) => ({
           code: String(row.code || '').trim().toUpperCase(),
@@ -1778,10 +1799,18 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     authoritativeAgentClients,
     clientsPerDay,
   ]);
-  const savedRowsForSelectedDay = dailyAgendaSnapshot.agentId === agent.id
+  const rawSavedRowsForSelectedDay = dailyAgendaSnapshot.agentId === agent.id
     && dailyAgendaSnapshot.dateKey === selectedDayKey
     ? dailyAgendaSnapshot.rows
     : [];
+  const savedRowsForSelectedDay = selectedDayKey >= todayKey && otherAgentInactiveCodes.size > 0
+    ? rawSavedRowsForSelectedDay.filter((row) => {
+      const code = String(row.clientCode || '').trim().toUpperCase();
+      const isUnmanagedInactive = row.classification === 'unmanaged'
+        && String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+      return !(isUnmanagedInactive && otherAgentInactiveCodes.has(code));
+    })
+    : rawSavedRowsForSelectedDay;
   const frozenPlanSlots = useMemo(
     () => savedRowsForSelectedDay.length > 0
       ? restoreDailyAgendaSlotsFromSnapshot(

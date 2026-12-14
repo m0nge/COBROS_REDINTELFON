@@ -954,7 +954,7 @@ export async function verifyDuePromisesForClients(
     const chunk = normalizedCodes.slice(index, index + 100);
     const params = new URLSearchParams({
       select: 'id,cliente_id,acuerdo,monto_comprometido,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais)',
-      contacto_exitoso: 'in.("Si","Sí")',
+      contacto_exitoso: 'eq.Si',
       validacion_exitosa: 'eq.true',
       acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
       fecha_limite_pago: `lt.${todayKey}`,
@@ -1120,7 +1120,7 @@ export async function reconcileAllDuePromises(
 ): Promise<ReconcileAllDuePromisesResult> {
   const agreementsQuery = new URLSearchParams({
     select: 'id,cliente_id,acuerdo,monto_comprometido,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais)',
-    contacto_exitoso: 'in.("Si","Sí")',
+    contacto_exitoso: 'eq.Si',
     validacion_exitosa: 'eq.true',
     acuerdo: 'in.("Promesa de Pago","Negociación de Cuotas")',
     fecha_limite_pago: 'not.is.null',
