@@ -23,10 +23,32 @@ import {
   getGeneralPortfolioManagementBlockReason,
 } from '../../src/utils/managementEligibility.js';
 
-const AGENDA_REFRESH_WAIT_MS = 20000;
-const DUE_PROMISE_VERIFY_WAIT_MS = 12000;
+const AGENDA_REFRESH_WAIT_MS = 2500;
+const FORCE_AGENDA_REFRESH_WAIT_MS = 12000;
+const DUE_PROMISE_VERIFY_WAIT_MS = 2500;
+const ADMIN_AGENT_IDS_CACHE_TTL_MS = 5 * 60 * 1000;
+const SUPABASE_CHUNK_CONCURRENCY = 6;
 const agendaRefreshScans = new Map<string, ReturnType<typeof scanAssignedPortfolioBalances>>();
 const duePromiseVerificationScans = new Map<string, ReturnType<typeof verifyDuePromisesForClients>>();
+let adminAgentIdsCache: { ids: Set<string>; expiresAt: number } | null = null;
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.min(Math.max(1, concurrency), items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: limit }, async () => {
+    while (cursor < items.length) {
+      const current = items[cursor];
+      cursor += 1;
+      await worker(current);
+    }
+  });
+  await Promise.all(workers);
+}
 
 function queryValue(value: unknown): string {
   return Array.isArray(value) ? String(value[0] || '') : String(value || '');
@@ -83,9 +105,9 @@ async function loadAgendaRefreshRows(
 ) {
   const monthlyRows: Array<Record<string, unknown>> = [];
   const clientRows: Array<Record<string, unknown>> = [];
-  const codes = [...assignedCodes];
-  for (let index = 0; index < codes.length; index += 100) {
-    const codeList = codes.slice(index, index + 100).join(',');
+  const chunks = chunkCodes(assignedCodes, 100);
+  await runWithConcurrency(chunks, SUPABASE_CHUNK_CONCURRENCY, async (chunk) => {
+    const codeList = chunk.join(',');
     const monthlyParams = new URLSearchParams({
       select: 'codigo_cliente,updated_at,facturas_mes_verificado_en',
       pais: `eq.${country}`,
@@ -108,11 +130,15 @@ async function loadAgendaRefreshRows(
     }
     monthlyRows.push(...monthlyResponse.body);
     clientRows.push(...clientResponse.body);
-  }
+  });
   return { monthlyRows, clientRows };
 }
 
 async function loadAdminAgentIds(): Promise<Set<string>> {
+  const now = Date.now();
+  if (adminAgentIdsCache && adminAgentIdsCache.expiresAt > now) {
+    return adminAgentIdsCache.ids;
+  }
   try {
     const params = new URLSearchParams({
       select: 'id',
@@ -121,11 +147,13 @@ async function loadAdminAgentIds(): Promise<Set<string>> {
     });
     const { body } = await supabaseRestRequest(`agentes?${params.toString()}`);
     if (!Array.isArray(body)) return new Set();
-    return new Set(
+    const ids = new Set(
       body
         .map((row: Record<string, unknown>) => String(row.id || '').trim())
         .filter(Boolean),
     );
+    adminAgentIdsCache = { ids, expiresAt: now + ADMIN_AGENT_IDS_CACHE_TTL_MS };
+    return ids;
   } catch {
     return new Set();
   }
@@ -578,11 +606,12 @@ export default async function handler(req: any, res: any) {
               .finally(() => agendaRefreshScans.delete(refreshKey));
             agendaRefreshScans.set(refreshKey, scan);
           }
-          // A full portfolio scan against SAN can take minutes; answer with what is
+          // A full portfolio scan against SAN can take minutes; answer quickly with what is
           // already verified and let the scan keep saving results in the background.
+          const waitBudgetMs = forceAgendaRefresh ? FORCE_AGENDA_REFRESH_WAIT_MS : AGENDA_REFRESH_WAIT_MS;
           const refreshResult = await Promise.race([
             scan,
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), AGENDA_REFRESH_WAIT_MS)),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), waitBudgetMs)),
           ]);
           if (!refreshResult) {
             syncWarnings.push('AGENDA_SYNC:IN_PROGRESS');
@@ -694,90 +723,86 @@ export default async function handler(req: any, res: any) {
         );
       }
     }
-    if (
-      !assignedCodesForStates
-      || assignedCodesForStates.size === 0
-      || month !== elSalvadorMonthKey()
-    ) {
-      generalPortfolioManagementBlocksVerified = true;
-    } else if (managedAgentId) {
-      try {
-        if (managedClientRows.length === 0) {
-          const codes = [...assignedCodesForStates];
-          for (let index = 0; index < codes.length; index += 100) {
-            const params = new URLSearchParams({
-              select: 'id,codigo',
-              pais: `eq.${country}`,
-              codigo: `in.(${codes.slice(index, index + 100).join(',')})`,
-              limit: '1000',
-            });
-            const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
-            if (!Array.isArray(body)) throw new Error('GENERAL_PORTFOLIO_CLIENT_LOOKUP_FAILED');
-            managedClientRows.push(...body);
-          }
-        }
-        generalPortfolioManagementBlocks = await loadGeneralPortfolioManagementBlocks(
-          managedClientRows,
-          elSalvadorDateKey(new Date()),
-          adminAgentIds,
-        );
+    const loadBlocksTask = async () => {
+      if (
+        !assignedCodesForStates
+        || assignedCodesForStates.size === 0
+        || month !== elSalvadorMonthKey()
+      ) {
         generalPortfolioManagementBlocksVerified = true;
+      } else if (managedAgentId) {
+        try {
+          if (managedClientRows.length === 0) {
+            await runWithConcurrency(chunkCodes(assignedCodesForStates, 100), SUPABASE_CHUNK_CONCURRENCY, async (chunk) => {
+              const params = new URLSearchParams({
+                select: 'id,codigo',
+                pais: `eq.${country}`,
+                codigo: `in.(${chunk.join(',')})`,
+                limit: '1000',
+              });
+              const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
+              if (!Array.isArray(body)) throw new Error('GENERAL_PORTFOLIO_CLIENT_LOOKUP_FAILED');
+              managedClientRows.push(...body);
+            });
+          }
+          generalPortfolioManagementBlocks = await loadGeneralPortfolioManagementBlocks(
+            managedClientRows,
+            elSalvadorDateKey(new Date()),
+            adminAgentIds,
+          );
+          generalPortfolioManagementBlocksVerified = true;
+        } catch (error) {
+          syncWarnings.push(
+            `GENERAL_PORTFOLIO_BLOCKS:${error instanceof ApiAuthError ? error.code : 'UNAVAILABLE'}`,
+          );
+        }
+      }
+    };
+
+    const loadStatesTask = async () => {
+      try {
+        const codeScopes = assignedCodesForStates
+          ? chunkCodes(assignedCodesForStates)
+          : [null];
+        await runWithConcurrency(codeScopes, SUPABASE_CHUNK_CONCURRENCY, async (codeScope) => {
+          for (let offset = 0; ; offset += 1000) {
+            const params = new URLSearchParams({
+              select: 'pais,codigo_cliente,mes_periodo,estado,monto_recuperado,verificado_en',
+              pais: `eq.${country}`,
+              estado: 'eq.Resuelto',
+              order: 'mes_periodo.desc,codigo_cliente.asc',
+              limit: '1000',
+              offset: String(offset),
+            });
+            if (month) params.set('mes_periodo', `eq.${month}`);
+            if (codeScope) params.set('codigo_cliente', `in.(${codeScope.join(',')})`);
+            const { body: page } = await supabaseRestRequest(`estado_cartera_mensual?${params.toString()}`);
+            if (!Array.isArray(page)) throw new Error('INVALID_MONTHLY_STATE_RESPONSE');
+            states.push(...page);
+            if (page.length < 1000) break;
+          }
+        });
       } catch (error) {
         syncWarnings.push(
-          `GENERAL_PORTFOLIO_BLOCKS:${error instanceof ApiAuthError ? error.code : 'UNAVAILABLE'}`,
+          `MONTHLY_STATE:${error instanceof ApiAuthError ? error.code : 'UNAVAILABLE'}`,
         );
       }
-    }
+    };
 
-    try {
-      const codeScopes = assignedCodesForStates
-        ? chunkCodes(assignedCodesForStates)
-        : [null];
-      for (const codeScope of codeScopes) {
-        for (let offset = 0; ; offset += 1000) {
-          const params = new URLSearchParams({
-            select: 'pais,codigo_cliente,mes_periodo,estado,monto_recuperado,verificado_en',
-            pais: `eq.${country}`,
-            estado: 'eq.Resuelto',
-            order: 'mes_periodo.desc,codigo_cliente.asc',
-            limit: '1000',
-            offset: String(offset),
-          });
-          if (month) params.set('mes_periodo', `eq.${month}`);
-          if (codeScope) params.set('codigo_cliente', `in.(${codeScope.join(',')})`);
-          const { body: page } = await supabaseRestRequest(`estado_cartera_mensual?${params.toString()}`);
-          if (!Array.isArray(page)) throw new Error('INVALID_MONTHLY_STATE_RESPONSE');
-          states.push(...page);
-          if (page.length < 1000) break;
-        }
-      }
-    } catch (error) {
-      syncWarnings.push(
-        `MONTHLY_STATE:${error instanceof ApiAuthError ? error.code : 'UNAVAILABLE'}`,
-      );
-    }
-
-    const currentMonth = elSalvadorMonthKey();
-    const freshStates = states.filter((state) => {
-      if (String(state.mes_periodo || '') !== currentMonth) return true;
-      const verifiedAt = Date.parse(String(state.verificado_en || ''));
-      return Number.isFinite(verifiedAt) && Date.now() - verifiedAt <= 36 * 60 * 60 * 1000;
-    });
-    const visibleStates = assignedCodesForStates
-      ? freshStates.filter((state) => assignedCodesForStates.has(String(state.codigo_cliente || '').trim().toUpperCase()))
-      : context.agent.rol === 'admin' ? freshStates : [];
     let agendaEligibleCodes: string[] = [];
     let agendaEligibleMoraByCode: Record<string, number> = {};
     const priorInvoiceCodes = new Set<string>();
     const historicalPriorInvoiceCodes = new Set<string>();
     let agendaHistoricalEligibleCodes: string[] = [];
-    if (month) {
+
+    const loadEligibilityTask = async () => {
+      if (!month) return;
       try {
         const moraVerifiedAfter = new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString();
         const codeScopes = assignedCodesForStates
           ? chunkCodes(assignedCodesForStates)
           : [null];
-        for (const codeScope of codeScopes) {
+        await runWithConcurrency(codeScopes, SUPABASE_CHUNK_CONCURRENCY, async (codeScope) => {
           for (let offset = 0; ; offset += 1000) {
             const params = new URLSearchParams({
               select: 'codigo_cliente,facturas_mes_verificado_en',
@@ -804,17 +829,17 @@ export default async function handler(req: any, res: any) {
             });
             if (page.length < 1000) break;
           }
-        }
+        });
 
         const priorInvoiceCodeList = [...historicalPriorInvoiceCodes].filter((code) =>
           !assignedCodesForStates || assignedCodesForStates.has(code)
         );
         const positiveMoraRows: Array<{ codigo?: unknown; dias_mora?: unknown; updated_at?: unknown }> = [];
-        for (let index = 0; index < priorInvoiceCodeList.length; index += 100) {
+        await runWithConcurrency(chunkCodes(priorInvoiceCodeList, 100), SUPABASE_CHUNK_CONCURRENCY, async (chunk) => {
           const params = new URLSearchParams({
             select: 'codigo,dias_mora,updated_at',
             pais: `eq.${country}`,
-            codigo: `in.(${priorInvoiceCodeList.slice(index, index + 100).join(',')})`,
+            codigo: `in.(${chunk.join(',')})`,
             dias_mora: 'gt.0',
             order: 'codigo.asc',
             limit: '1000',
@@ -822,7 +847,7 @@ export default async function handler(req: any, res: any) {
           const { body: page } = await supabaseRestRequest(`clientes?${params.toString()}`);
           if (!Array.isArray(page)) throw new Error('INVALID_AGENDA_MORA_RESPONSE');
           positiveMoraRows.push(...page);
-        }
+        });
         const historicallyPositiveMoraCodes = new Set(
           positiveMoraRows.map((row) => String(row.codigo || '').trim().toUpperCase()).filter(Boolean),
         );
@@ -853,7 +878,19 @@ export default async function handler(req: any, res: any) {
           `AGENDA_ELIGIBILITY:${error instanceof ApiAuthError ? error.code : 'UNAVAILABLE'}`,
         );
       }
-    }
+    };
+
+    await Promise.all([loadBlocksTask(), loadStatesTask(), loadEligibilityTask()]);
+
+    const currentMonth = elSalvadorMonthKey();
+    const freshStates = states.filter((state) => {
+      if (String(state.mes_periodo || '') !== currentMonth) return true;
+      const verifiedAt = Date.parse(String(state.verificado_en || ''));
+      return Number.isFinite(verifiedAt) && Date.now() - verifiedAt <= 36 * 60 * 60 * 1000;
+    });
+    const visibleStates = assignedCodesForStates
+      ? freshStates.filter((state) => assignedCodesForStates.has(String(state.codigo_cliente || '').trim().toUpperCase()))
+      : context.agent.rol === 'admin' ? freshStates : [];
     const removedFromListsCodes = new Set(
       generalPortfolioManagementBlocks
         .filter((block) => REMOVED_FROM_AGENT_LISTS_REASONS.has(block.reason))

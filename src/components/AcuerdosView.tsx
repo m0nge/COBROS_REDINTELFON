@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import * as XLSX from 'xlsx';
 import { Client, Country, PaymentAgreement, Agent } from '../types';
 import { authenticatedApiFetch } from '../services/authService';
@@ -420,11 +420,17 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
     setIsValidatingPromises(false);
   };
 
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const [visibleAgreementsCount, setVisibleAgreementsCount] = useState(100);
+  useEffect(() => {
+    setVisibleAgreementsCount(100);
+  }, [deferredSearchTerm, statusFilter, currentCountry, filterByAgentId]);
+
   const filteredAgreements = useMemo(() => {
     return verifiedRealAgreements.filter((a) => {
       if (statusFilter !== 'TODOS' && a.status !== statusFilter) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+      if (deferredSearchTerm.trim()) {
+        const q = deferredSearchTerm.toLowerCase();
         const matchCode = (a.clientCode || '').toLowerCase().includes(q);
         const matchName = (a.clientName || '').toLowerCase().includes(q);
         const matchAgent = (a.agentName || '').toLowerCase().includes(q);
@@ -432,7 +438,11 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
       }
       return true;
     });
-  }, [verifiedRealAgreements, statusFilter, searchTerm]);
+  }, [verifiedRealAgreements, statusFilter, deferredSearchTerm]);
+  const visibleAgreements = useMemo(
+    () => filteredAgreements.slice(0, visibleAgreementsCount),
+    [filteredAgreements, visibleAgreementsCount],
+  );
 
   // Financial KPIs from REAL agreements
   const totalAgreed = verifiedRealAgreements.reduce((sum, a) => sum + (Number(a.agreedAmount) || 0), 0);
@@ -795,7 +805,7 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredAgreements.map((agr) => {
+                visibleAgreements.map((agr) => {
                   return (
                     <tr key={agr.id} className="hover:bg-slate-900/40 transition-colors">
                       <td className="py-3 px-4 font-mono font-bold text-blue-400">
@@ -924,6 +934,29 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
               )}
             </tbody>
           </table>
+          {filteredAgreements.length > visibleAgreements.length && (
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-800/80 bg-slate-900/60 text-xs text-slate-300">
+              <span>
+                Mostrando <strong className="text-white">{visibleAgreements.length}</strong> de <strong className="text-white">{filteredAgreements.length}</strong> acuerdos
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleAgreementsCount((count) => count + 100)}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
+                >
+                  Mostrar 100 más
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleAgreementsCount(filteredAgreements.length)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold border border-slate-700 transition-colors"
+                >
+                  Mostrar todos ({filteredAgreements.length})
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

@@ -9,28 +9,28 @@ function queryValue(value: unknown): string {
   return Array.isArray(value) ? String(value[0] || '') : String(value || '');
 }
 
+const EL_SALVADOR_DATE_FORMATTER = new Intl.DateTimeFormat('es-SV', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'America/El_Salvador',
+});
+
+const EL_SALVADOR_TIME_FORMATTER = new Intl.DateTimeFormat('es-SV', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  timeZone: 'America/El_Salvador',
+});
+
 function formatDate(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat('es-SV', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        timeZone: 'America/El_Salvador',
-      }).format(date);
+  return Number.isNaN(date.getTime()) ? value : EL_SALVADOR_DATE_FORMATTER.format(date);
 }
 
 function formatTime(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? ''
-    : new Intl.DateTimeFormat('es-SV', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        timeZone: 'America/El_Salvador',
-      }).format(date);
+  return Number.isNaN(date.getTime()) ? '' : EL_SALVADOR_TIME_FORMATTER.format(date);
 }
 
 export default async function handler(req: any, res: any) {

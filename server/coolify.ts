@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzip } from 'node:zlib';
 import adminAgentsHandler from '../api/admin/agentes';
 import agentsHandler from '../api/agentes';
 import authMeHandler from '../api/auth/me';
@@ -25,6 +26,33 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 app.use(express.json());
 
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip') || req.path === '/api/pbx/audio') {
+    return next();
+  }
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    const serialized = JSON.stringify(body);
+    if (!serialized || serialized.length < 1024 || res.headersSent) {
+      return originalJson(body);
+    }
+    gzip(Buffer.from(serialized), (error, compressed) => {
+      if (error || res.headersSent) {
+        if (!res.headersSent) originalJson(body);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      res.end(compressed);
+    });
+    return res;
+  }) as typeof res.json;
+  next();
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'Sistema de Cobranza RED' });
 });
@@ -45,8 +73,24 @@ app.all('/api/pbx/audio', (req, res) => pbxAudioHandler(req, res));
 app.all('/api/daily-report/snapshot', (req, res) => dailyReportSnapshotHandler(req, res));
 app.all('/api/*', (req, res) => catchAllApiHandler(req, res));
 
-app.use(express.static(path.join(appRoot, 'dist')));
+app.use(
+  '/assets',
+  express.static(path.join(appRoot, 'dist', 'assets'), {
+    maxAge: '1y',
+    immutable: true,
+  }),
+);
+app.use(
+  express.static(path.join(appRoot, 'dist'), {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('index.html')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  }),
+);
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(appRoot, 'dist', 'index.html'));
 });
 
