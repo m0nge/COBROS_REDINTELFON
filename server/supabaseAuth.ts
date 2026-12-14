@@ -54,9 +54,30 @@ function bearerToken(req: any) {
   return String(value || '').match(/^Bearer\s+(.+)$/i)?.[1] || '';
 }
 
+const AUTH_CACHE_TTL_MS = 30 * 1000;
+const AUTH_CACHE_MAX_ENTRIES = 200;
+const PORTFOLIO_ASSIGNMENTS_CACHE_TTL_MS = 30 * 1000;
+const authContextCache = new Map<string, { context: AuthenticatedAgent; expiresAt: number }>();
+const portfolioAssignmentsCache = new Map<string, {
+  value: { clients: Record<string, unknown>[]; agents: AgentProfileRow[]; assignments: SapPortfolioAssignment[]; lastSync: string };
+  expiresAt: number;
+}>();
+
 export async function authenticateAgentRequest(req: any, requireAdmin = false): Promise<AuthenticatedAgent> {
   const token = bearerToken(req);
   if (!token) throw new ApiAuthError('Inicia sesión para continuar.', 401, 'UNAUTHORIZED');
+
+  const useCache = process.env.NODE_ENV === 'production';
+  if (useCache) {
+    const cached = authContextCache.get(token);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (requireAdmin && cached.context.agent.rol !== 'admin') {
+        throw new ApiAuthError('Se requiere un perfil de administrador activo.', 403, 'ADMIN_REQUIRED');
+      }
+      return cached.context;
+    }
+    if (cached) authContextCache.delete(token);
+  }
 
   const { supabaseUrl, serviceRoleKey } = getSupabaseAdminConfig();
   let authResponse: Response | null = null;
@@ -104,7 +125,15 @@ export async function authenticateAgentRequest(req: any, requireAdmin = false): 
     throw new ApiAuthError('Se requiere un perfil de administrador activo.', 403, 'ADMIN_REQUIRED');
   }
 
-  return { authUser, agent, supabaseUrl, serviceRoleKey };
+  const result: AuthenticatedAgent = { authUser, agent, supabaseUrl, serviceRoleKey };
+  if (useCache) {
+    if (authContextCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+      const oldestKey = authContextCache.keys().next().value;
+      if (oldestKey) authContextCache.delete(oldestKey);
+    }
+    authContextCache.set(token, { context: result, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
+  }
+  return result;
 }
 
 export function assertAgentCountryAccess(context: AuthenticatedAgent, country: string) {
@@ -128,6 +157,13 @@ export async function getSapPortfolioAssignmentRows(
   country: SapCountry,
   context?: AuthenticatedAgent,
 ): Promise<{ clients: Record<string, unknown>[]; agents: AgentProfileRow[]; assignments: SapPortfolioAssignment[]; lastSync: string }> {
+  const useCache = process.env.NODE_ENV === 'production';
+  if (useCache) {
+    const cached = portfolioAssignmentsCache.get(country);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
   const [portfolio, agentResult] = await Promise.all([
     getSapCobrosPortfolio(country),
     supabaseRestRequest(
@@ -147,7 +183,7 @@ export async function getSapPortfolioAssignmentRows(
     throw new ApiAuthError('No se pudo cargar el equipo para asignar la cartera SAP.', 502, 'AGENT_ROSTER_UNAVAILABLE');
   }
   const agents = agentResult.body as AgentProfileRow[];
-  return {
+  const value = {
     clients: portfolio.clients,
     agents,
     assignments: mapSapPortfolioAssignments(
@@ -157,6 +193,13 @@ export async function getSapPortfolioAssignmentRows(
     ),
     lastSync: portfolio.lastSync,
   };
+  if (useCache) {
+    portfolioAssignmentsCache.set(country, {
+      value,
+      expiresAt: Date.now() + PORTFOLIO_ASSIGNMENTS_CACHE_TTL_MS,
+    });
+  }
+  return value;
 }
 
 export async function getAssignedClientCodes(context: AuthenticatedAgent): Promise<Set<string>> {

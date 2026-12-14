@@ -39,10 +39,12 @@ const inactiveBackgroundScans = new Map<SapCountry, Promise<void>>();
 
 const SAN_PROBE_CONCURRENCY = 12;
 const SAN_PROBE_MAX_CLIENTS = 200;
-const SAN_PROBE_BUDGET_MS = 14000;
+const SAN_PROBE_BUDGET_MS = 3500;
 const LOW_MORA_DAYS_THRESHOLD = 90;
 const BACKGROUND_SCAN_MAX_CLIENTS = 300;
 const BACKGROUND_SCAN_CONCURRENCY = 6;
+const OWNER_CACHE_TTL_MS = 5 * 60 * 1000;
+const inactiveOwnerCaches = new Map<SapCountry, { owners: Map<string, Set<string>>; expiresAt: number }>();
 
 function cardCodeSortNumber(code: string): number {
   const digits = String(code || '').replace(/\D/g, '');
@@ -96,10 +98,27 @@ export function parseInactiveSapPayload(
       record.CardName || record.cardName || record.Nombre || record.nombre || record.name || code,
     ).trim();
     const codigocobros = String(
-      record.codigocobros || record.CodigoCobros || record.Cobros || record.cobros || '',
+      record.codigocobros
+      || record.CodigoCobros
+      || record.CodCobros
+      || record.codCobros
+      || record.U_Cobros
+      || record.u_cobros
+      || record.Cobros
+      || record.cobros
+      || '',
     ).trim();
     const gestor = String(
-      record.gestor || record.Gestor || record.Agente || record.agente || record.SlpName || '',
+      record.gestor
+      || record.Gestor
+      || record.Agente
+      || record.agente
+      || record.Cobrador
+      || record.cobrador
+      || record.SlpName
+      || record.Owner
+      || record.owner
+      || '',
     ).trim();
     clients.push({
       code,
@@ -255,6 +274,12 @@ async function loadInactiveOwnerAgentIdsByCode(
   country: SapCountry,
   inactiveClients: SapInactiveClient[],
 ): Promise<Map<string, Set<string>>> {
+  if (process.env.NODE_ENV === 'production') {
+    const cached = inactiveOwnerCaches.get(country);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.owners;
+    }
+  }
   const ownersByCode = new Map<string, Set<string>>();
   const addOwner = (codeRaw: unknown, agentIdRaw: unknown) => {
     const code = String(codeRaw || '').trim().toUpperCase();
@@ -266,11 +291,19 @@ async function loadInactiveOwnerAgentIdsByCode(
   };
 
   try {
-    const [assignmentsResp, agentsResp, sapPortfolio] = await Promise.all([
+    const [assignmentsResp, monthlyAssignmentsResp, agentsResp, sapPortfolio] = await Promise.all([
       supabaseRestRequest(
         `asignaciones_clientes?${new URLSearchParams({
           select: 'codigo_cliente,agente_id',
           pais: `eq.${country}`,
+          limit: '10000',
+        }).toString()}`,
+      ).catch(() => ({ body: [] })),
+      supabaseRestRequest(
+        `asignaciones_cartera?${new URLSearchParams({
+          select: 'agente_id,clientes!inner(codigo,pais)',
+          'clientes.pais': `eq.${country}`,
+          order: 'mes_periodo.desc',
           limit: '10000',
         }).toString()}`,
       ).catch(() => ({ body: [] })),
@@ -292,9 +325,21 @@ async function loadInactiveOwnerAgentIdsByCode(
       }
     }
 
+    if (Array.isArray(monthlyAssignmentsResp.body)) {
+      for (const row of monthlyAssignmentsResp.body as Array<Record<string, unknown>>) {
+        const client = Array.isArray(row.clientes) ? row.clientes[0] : row.clientes;
+        if (client && typeof client === 'object') {
+          addOwner((client as Record<string, unknown>).codigo, row.agente_id);
+        }
+      }
+    }
+
     const activeAgents: SapPortfolioAgent[] = Array.isArray(agentsResp.body)
       ? (agentsResp.body as SapPortfolioAgent[])
       : [];
+    const activeAgentIds = new Set(
+      activeAgents.map((agent) => String(agent.id || '').trim()).filter(Boolean),
+    );
 
     if (activeAgents.length > 0) {
       if (sapPortfolio?.clients?.length) {
@@ -314,11 +359,39 @@ async function loadInactiveOwnerAgentIdsByCode(
           addOwner(assignment.codigo_cliente, assignment.agente_id);
         }
       }
+
+      // Also attribute previously managed inactive clients to the active agent(s)
+      // who managed them in bitacora_gestiones so one agent's inactive history
+      // (e.g. CL003415 managed by Nelson) is never handed to another agent.
+      const inactiveCodes = new Set(inactiveClients.map((client) => client.code));
+      const { body: historyRows } = await supabaseRestRequest(
+        `bitacora_gestiones?${new URLSearchParams({
+          select: 'agente_id,clientes!inner(codigo,pais)',
+          'clientes.pais': `eq.${country}`,
+          agente_id: `in.(${[...activeAgentIds].join(',')})`,
+          order: 'created_at.desc,id.desc',
+          limit: '10000',
+        }).toString()}`,
+      ).catch(() => ({ body: [] }));
+      if (Array.isArray(historyRows)) {
+        for (const row of historyRows as Array<Record<string, unknown>>) {
+          const client = Array.isArray(row.clientes) ? row.clientes[0] : row.clientes;
+          if (!client || typeof client !== 'object') continue;
+          const code = String((client as Record<string, unknown>).codigo || '').trim().toUpperCase();
+          if (!code || !inactiveCodes.has(code)) continue;
+          if (!ownersByCode.has(code)) {
+            addOwner(code, row.agente_id);
+          }
+        }
+      }
     }
   } catch {
     // Non-fatal: fall back to whatever ownership records were loaded.
   }
 
+  if (process.env.NODE_ENV === 'production') {
+    inactiveOwnerCaches.set(country, { owners: ownersByCode, expiresAt: Date.now() + OWNER_CACHE_TTL_MS });
+  }
   return ownersByCode;
 }
 
@@ -419,50 +492,58 @@ export async function selectInactiveFillerClients(
   const cachedPositive: Array<{ client: SapInactiveClient; daysArrears: number; totalDebt: number; moraRange: string }> = [];
   const seenInDb = new Set<string>();
 
-  // 1. Check Supabase `clientes` for cached rows among inactive codes.
+  // 1. Check Supabase `clientes` for cached rows among inactive codes (in parallel batches).
   const candidateCodes = [...byCode.keys()];
+  const candidateBatches: string[][] = [];
   for (let index = 0; index < candidateCodes.length; index += 100) {
-    const batch = candidateCodes.slice(index, index + 100);
-    try {
-      const params = new URLSearchParams({
-        select: 'codigo,dias_mora,total_deuda,rango_mora,updated_at',
-        pais: `eq.${country}`,
-        codigo: `in.(${batch.join(',')})`,
-        limit: '1000',
-      });
-      const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
-      if (!Array.isArray(body)) continue;
-      for (const row of body) {
-        const code = String(row.codigo || '').trim().toUpperCase();
-        const client = byCode.get(code);
-        if (!client) continue;
-        seenInDb.add(code);
-        const daysArrears = Number(row.dias_mora);
-        const totalDebt = Number(row.total_deuda);
-        const moraRange = String(row.rango_mora || '0-30');
-        const updatedAt = Date.parse(String(row.updated_at || ''));
-        const isFresh = Number.isFinite(updatedAt) && Date.now() - updatedAt <= 24 * 60 * 60 * 1000;
-        if (Number.isFinite(daysArrears) && daysArrears > 0 && Number.isFinite(totalDebt) && totalDebt > 0) {
-          if (isFresh) {
-            verified.set(code, {
-              ...client,
-              isInactive: true,
-              daysArrears,
-              totalDebt,
-              moraRange,
-              debtVerified: true,
-            });
-          } else {
-            cachedPositive.push({ client, daysArrears, totalDebt, moraRange });
-          }
-        } else if (isFresh) {
-          freshlyCheckedZero.add(code);
-        }
-      }
-    } catch {
-      // Fall through to live SAN probing if cached lookup fails.
-    }
+    candidateBatches.push(candidateCodes.slice(index, index + 100));
   }
+  let batchCursor = 0;
+  const cacheWorkers = Array.from({ length: Math.min(6, candidateBatches.length) }, async () => {
+    while (batchCursor < candidateBatches.length) {
+      const batch = candidateBatches[batchCursor++];
+      try {
+        const params = new URLSearchParams({
+          select: 'codigo,dias_mora,total_deuda,rango_mora,updated_at',
+          pais: `eq.${country}`,
+          codigo: `in.(${batch.join(',')})`,
+          limit: '1000',
+        });
+        const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
+        if (!Array.isArray(body)) continue;
+        for (const row of body) {
+          const code = String(row.codigo || '').trim().toUpperCase();
+          const client = byCode.get(code);
+          if (!client) continue;
+          seenInDb.add(code);
+          const daysArrears = Number(row.dias_mora);
+          const totalDebt = Number(row.total_deuda);
+          const moraRange = String(row.rango_mora || '0-30');
+          const updatedAt = Date.parse(String(row.updated_at || ''));
+          const isFresh = Number.isFinite(updatedAt) && Date.now() - updatedAt <= 24 * 60 * 60 * 1000;
+          if (Number.isFinite(daysArrears) && daysArrears > 0 && Number.isFinite(totalDebt) && totalDebt > 0) {
+            if (isFresh) {
+              verified.set(code, {
+                ...client,
+                isInactive: true,
+                daysArrears,
+                totalDebt,
+                moraRange,
+                debtVerified: true,
+              });
+            } else {
+              cachedPositive.push({ client, daysArrears, totalDebt, moraRange });
+            }
+          } else if (isFresh) {
+            freshlyCheckedZero.add(code);
+          }
+        }
+      } catch {
+        // Fall through to live SAN probing if cached lookup fails.
+      }
+    }
+  });
+  await Promise.all(cacheWorkers);
 
   // Prioritize:
   // 1) Stale cached positive-mora candidates with low mora (<= 180 days), lowest first

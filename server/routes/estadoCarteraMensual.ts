@@ -186,19 +186,18 @@ async function loadManagedSummaries(
   if (!month) {
     return { summaries: [], clientRows: [], previousMonthPaidCodes: [] };
   }
-  const codes = [...assignedCodes];
   const clientRows: Array<{ id: string; codigo: string; nombre?: string }> = [];
-  for (let index = 0; index < codes.length; index += 100) {
+  await runWithConcurrency(chunkCodes(assignedCodes, 100), SUPABASE_CHUNK_CONCURRENCY, async (chunk) => {
     const params = new URLSearchParams({
       select: 'id,codigo,nombre',
       pais: `eq.${country}`,
-      codigo: `in.(${codes.slice(index, index + 100).join(',')})`,
+      codigo: `in.(${chunk.join(',')})`,
       limit: '1000',
     });
     const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
     if (!Array.isArray(body)) throw new Error('MANAGED_CLIENT_LOOKUP_FAILED');
     clientRows.push(...body);
-  }
+  });
 
   const assignedCodeById = new Map(
     clientRows.map((row) => [String(row.id), String(row.codigo).trim().toUpperCase()]),
@@ -239,25 +238,27 @@ async function loadManagedSummaries(
   };
   const managementFields = 'id,cliente_id,agente_id,tipo_gestion,contacto_exitoso,acuerdo,duracion_llamada_segundos,fecha_limite_pago,monto_comprometido,observaciones,validacion_exitosa,created_at,valores_dinamicos';
 
-  for (let offset = 0; ; offset += 1000) {
-    const params = new URLSearchParams({
-      select: managementFields,
-      agente_id: `eq.${agentId}`,
-      order: 'created_at.desc,id.desc',
-      limit: '1000',
-      offset: String(offset),
-    });
-    addManagementDateFilters(params);
+  const loadAgentOwnRows = async () => {
+    for (let offset = 0; ; offset += 1000) {
+      const params = new URLSearchParams({
+        select: managementFields,
+        agente_id: `eq.${agentId}`,
+        order: 'created_at.desc,id.desc',
+        limit: '1000',
+        offset: String(offset),
+      });
+      addManagementDateFilters(params);
 
-    const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
-    if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
-    addManagementRows(body);
-    if (body.length < 1000) break;
-  }
+      const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
+      if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
+      addManagementRows(body);
+      if (body.length < 1000) break;
+    }
+  };
 
-  if (includeAssignedClientHistory) {
-    for (let index = 0; index < assignedClientIds.length; index += 100) {
-      const ids = assignedClientIds.slice(index, index + 100);
+  const loadAssignedHistoryRows = async () => {
+    if (!includeAssignedClientHistory) return;
+    await runWithConcurrency(chunkCodes(assignedClientIds, 100), SUPABASE_CHUNK_CONCURRENCY, async (ids) => {
       for (let offset = 0; ; offset += 1000) {
         const params = new URLSearchParams({
           select: managementFields,
@@ -275,8 +276,10 @@ async function loadManagedSummaries(
         );
         if (body.length < 1000) break;
       }
-    }
-  }
+    });
+  };
+
+  await Promise.all([loadAgentOwnRows(), loadAssignedHistoryRows()]);
 
   const historicalClientIds = [...new Set(
     managedRows
@@ -284,17 +287,17 @@ async function loadManagedSummaries(
       .filter((id) => Boolean(id) && !assignedCodeById.has(id)),
   )];
   const historicalClientRows: Array<{ id: string; codigo: string; nombre?: string }> = [];
-  for (let index = 0; index < historicalClientIds.length; index += 100) {
+  await runWithConcurrency(chunkCodes(historicalClientIds, 100), SUPABASE_CHUNK_CONCURRENCY, async (chunk) => {
     const params = new URLSearchParams({
       select: 'id,codigo,nombre',
-      id: `in.(${historicalClientIds.slice(index, index + 100).join(',')})`,
+      id: `in.(${chunk.join(',')})`,
       pais: `eq.${country}`,
       limit: '1000',
     });
     const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
     if (!Array.isArray(body)) throw new Error('MANAGED_CLIENT_LOOKUP_FAILED');
     historicalClientRows.push(...body);
-  }
+  });
   const codeById = new Map([
     ...assignedCodeById,
     ...historicalClientRows.map((row) => [
@@ -381,8 +384,7 @@ async function loadManagedSummaries(
     });
   }
 
-  for (let index = 0; index < assignedClientIds.length; index += 100) {
-    const ids = assignedClientIds.slice(index, index + 100);
+  await runWithConcurrency(chunkCodes(assignedClientIds, 100), SUPABASE_CHUNK_CONCURRENCY, async (ids) => {
     for (let offset = 0; ; offset += 1000) {
       const params = new URLSearchParams({
         select: 'cliente_id,acuerdo,validacion_exitosa,valores_dinamicos',
@@ -406,7 +408,7 @@ async function loadManagedSummaries(
       }
       if (body.length < 1000) break;
     }
-  }
+  });
 
   return { summaries, clientRows, previousMonthPaidCodes: [...previousMonthPaidCodes] };
 }
@@ -429,8 +431,7 @@ async function loadGeneralPortfolioManagementBlocks(
     dynamicValues: Record<string, unknown>;
   }>>();
 
-  for (let index = 0; index < clientIds.length; index += 100) {
-    const ids = clientIds.slice(index, index + 100);
+  await runWithConcurrency(chunkCodes(clientIds, 100), SUPABASE_CHUNK_CONCURRENCY, async (ids) => {
     for (let offset = 0; ; offset += 1000) {
       const params = new URLSearchParams({
         select: 'cliente_id,agente_id,acuerdo,contacto_exitoso,fecha_limite_pago,monto_comprometido,validacion_exitosa,created_at,valores_dinamicos',
@@ -463,7 +464,7 @@ async function loadGeneralPortfolioManagementBlocks(
       }
       if (body.length < 1000) break;
     }
-  }
+  });
 
   return [...recordsByCode].flatMap(([clientCode, records]) => {
     const reason = getGeneralPortfolioManagementBlockReason(records, todayKey);
