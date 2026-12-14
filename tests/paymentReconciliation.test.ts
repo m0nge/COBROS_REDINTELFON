@@ -274,6 +274,39 @@ test('keeps promise verification unknown when a pending invoice has no due date'
   });
 });
 
+test('verifySanPromiseInvoicesForMonth ignores missing issueDate on unrelated invoices and handles extended SAN statuses', () => {
+  assert.deepEqual(verifySanPromiseInvoicesForMonth([
+    {
+      estado: 'ANULADO',
+      valordoc: '50.00',
+    },
+    {
+      fechaEmision: '2026-11-01',
+      fechavence: '2026-11-30',
+      estado: 'VENCIDO',
+      valordoc: '1400.00',
+    },
+  ], '2026-11', '2026-12-14'), {
+    status: 'unpaid',
+    amount: 0,
+  });
+  assert.deepEqual(verifySanPromiseInvoicesForMonth([
+    {
+      estado: 'PAGADO',
+      valordoc: '200.00',
+    },
+    {
+      fechaEmision: '2026-11-01',
+      fechavence: '2026-11-30',
+      estado: 'PAGADO',
+      valordoc: '1400.00',
+    },
+  ], '2026-11', '2026-12-14'), {
+    status: 'paid',
+    amount: 1400,
+  });
+});
+
 test('scheduled reconciliation does not mark a current-month invoice unpaid as a prior-month promise', async () => {
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
