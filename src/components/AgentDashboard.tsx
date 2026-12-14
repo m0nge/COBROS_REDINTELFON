@@ -264,6 +264,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalatingCode, setEscalatingCode] = useState('');
   const [escalationMessage, setEscalationMessage] = useState('');
   const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
+  const [inactiveFillerNote, setInactiveFillerNote] = useState('');
   useEffect(() => {
     if (readOnly) return;
     let active = true;
@@ -1531,9 +1532,21 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           assignedAgentName: agent.name,
         }));
         setInactiveFillerClients(mapped);
+        if (payload?.warning) {
+          setInactiveFillerNote(`Inactivos SAP: ${String(payload.warning)}`);
+        } else if (mapped.length > 0) {
+          setInactiveFillerNote(`Se agregaron ${mapped.length} clientes inactivos de menor mora para completar la meta.`);
+        } else if (Number(payload?.totalInactive) > 0) {
+          setInactiveFillerNote(`Inactivos SAP: ${Number(payload.totalInactive)} encontrados (${Number(payload?.probed) || 0} verificados en SAN), 0 con mora pendiente.`);
+        } else {
+          setInactiveFillerNote('');
+        }
       })
       .catch(() => {
-        if (!cancelled) setInactiveFillerClients([]);
+        if (!cancelled) {
+          setInactiveFillerClients([]);
+          setInactiveFillerNote('No se pudo consultar la cartera de inactivos.');
+        }
       });
     return () => {
       cancelled = true;
@@ -1648,7 +1661,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           timeZone: 'UTC',
         }).format(dt).replace(/\./g, '')}`,
         weekdayName: wDayName,
-        slots: plannedSlots,
+        slots: daySlots,
         clients: dayClients,
         totalDebt,
         resolvedDebt,
@@ -2711,6 +2724,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                   {' '}· reprogramación vencida {selectedDayAgendaComposition.counts.dueReschedule} · pagados o bloqueados {selectedDayAgendaComposition.counts.excludedPaid}
                   {' '}· saldo cero/desconocido {selectedDayAgendaComposition.counts.excludedZeroOrUnknownBalance} · sin gestor {selectedDayAgendaComposition.counts.excludedNoManager}
                   {' '}· duplicados {selectedDayAgendaComposition.counts.excludedDuplicate}.
+                </span>
+              )}
+              {inactiveFillerNote && selectedDayKey === todayKey && (
+                <span className="mt-1 block text-amber-300/90">
+                  {inactiveFillerNote}
                 </span>
               )}
               {agendaEligibilityStats && (

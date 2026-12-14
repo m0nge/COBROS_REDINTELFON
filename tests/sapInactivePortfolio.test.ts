@@ -4,7 +4,10 @@ import {
   parseInactiveSapPayload,
   sortInactiveFillersByLowestMora,
 } from '../server/sapInactivePortfolio.ts';
-import { buildLatestExplicitRescheduleDates } from '../src/utils/dailyAgenda.ts';
+import {
+  buildLatestExplicitRescheduleDates,
+  buildPromiseUnavailableCodes,
+} from '../src/utils/dailyAgenda.ts';
 
 test('parseInactiveSapPayload normalizes CardCode, CardName, and INACTIVO status for SV and GT', () => {
   const parsed = parseInactiveSapPayload([
@@ -68,4 +71,27 @@ test('buildLatestExplicitRescheduleDates honors reprogrammed records even when c
   ], '2026-12');
 
   assert.equal(dates.get('CL-ISSS'), '2026-12-11');
+});
+
+test('a newer non-countable reprogrammed record supersedes an older unverified promise in buildPromiseUnavailableCodes', () => {
+  const unavailable = buildPromiseUnavailableCodes([
+    {
+      clientCode: 'CL-ISSS',
+      agreement: 'Promesa de Pago',
+      assignedDate: '2026-12-03',
+      deadlineDate: '2026-12-09',
+      promiseVerificationStatus: '',
+      timestamp: '2026-12-03T15:00:00.000Z',
+      countable: true,
+    },
+    {
+      clientCode: 'CL-ISSS',
+      status: 'Reprogramado',
+      rescheduleDate: '2026-12-11',
+      timestamp: '2026-12-09T15:00:00.000Z',
+      countable: false,
+    },
+  ], '2026-12-14');
+
+  assert.equal(unavailable.has('CL-ISSS'), false);
 });
