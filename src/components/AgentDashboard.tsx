@@ -756,12 +756,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     if (!existing || recordTimestamp >= existingTimestamp) latestManagementByClient.set(key, record);
   });
   const removedFromListsCodes = useMemo(() => {
-    const codes = new Set<string>(escalatedCodes);
+    const codes = new Set<string>();
     generalPortfolioManagementBlocks.forEach((block) => {
       if (REMOVED_FROM_AGENT_LISTS_REASONS.has(block.reason)) codes.add(block.clientCode.trim().toUpperCase());
     });
     return codes;
-  }, [escalatedCodes, generalPortfolioManagementBlocks, agentAuditRecords, todayKey]);
+  }, [generalPortfolioManagementBlocks]);
   const resolvedClientCodesThisMonth = useMemo(() => new Set([
     ...buildFutureAgendaUnavailableCodes(
       [...effectiveMonthlyResolvedCodes, ...effectivePreviousMonthPaidCodes],

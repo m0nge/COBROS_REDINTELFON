@@ -19,7 +19,7 @@ export type GeneralPortfolioManagementBlockReason =
   | null;
 
 /** Reasons that take the client out of every agent list, not only one day. */
-export const REMOVED_FROM_AGENT_LISTS_REASONS = new Set<string>(['client_closed', 'escalated', 'client_current']);
+export const REMOVED_FROM_AGENT_LISTS_REASONS = new Set<string>(['client_closed', 'client_current']);
 
 function isDateKey(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

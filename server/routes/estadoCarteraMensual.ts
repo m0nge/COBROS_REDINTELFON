@@ -112,12 +112,44 @@ async function loadAgendaRefreshRows(
   return { monthlyRows, clientRows };
 }
 
+async function loadAdminAgentIds(): Promise<Set<string>> {
+  try {
+    const params = new URLSearchParams({
+      select: 'id',
+      rol: 'eq.admin',
+      limit: '200',
+    });
+    const { body } = await supabaseRestRequest(`agentes?${params.toString()}`);
+    if (!Array.isArray(body)) return new Set();
+    return new Set(
+      body
+        .map((row: Record<string, unknown>) => String(row.id || '').trim())
+        .filter(Boolean),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function isAdminManagementRow(
+  row: Record<string, unknown>,
+  adminAgentIds: Set<string>,
+): boolean {
+  const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
+    ? row.valores_dinamicos as Record<string, unknown>
+    : {};
+  if (String(values.source || '').trim().toLowerCase() === 'escalado') return true;
+  const rowAgentId = String(row.agente_id || '').trim();
+  return Boolean(rowAgentId && adminAgentIds.has(rowAgentId));
+}
+
 async function loadManagedSummaries(
   country: 'SV' | 'GT',
   month: string,
   assignedCodes: Set<string>,
   agentId: string,
   includeAssignedClientHistory = false,
+  adminAgentIds: Set<string> = new Set(),
 ): Promise<{
   summaries: Array<Record<string, unknown>>;
   clientRows: Array<{ id: string; codigo: string; nombre?: string }>;
@@ -210,7 +242,9 @@ async function loadManagedSummaries(
 
         const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
         if (!Array.isArray(body)) throw new Error('MANAGED_RECORD_LOOKUP_FAILED');
-        addManagementRows(body);
+        addManagementRows(
+          body.filter((row: Record<string, unknown>) => !isAdminManagementRow(row, adminAgentIds)),
+        );
         if (body.length < 1000) break;
       }
     }
@@ -352,6 +386,7 @@ async function loadManagedSummaries(
 async function loadGeneralPortfolioManagementBlocks(
   clientRows: Array<{ id: string; codigo: string }>,
   todayKey: string,
+  adminAgentIds: Set<string> = new Set(),
 ): Promise<Array<{ clientCode: string; reason: string }>> {
   const codeById = new Map(clientRows.map((row) => [String(row.id), String(row.codigo).trim().toUpperCase()]));
   const clientIds = [...codeById.keys()];
@@ -370,7 +405,7 @@ async function loadGeneralPortfolioManagementBlocks(
     const ids = clientIds.slice(index, index + 100);
     for (let offset = 0; ; offset += 1000) {
       const params = new URLSearchParams({
-        select: 'cliente_id,acuerdo,contacto_exitoso,fecha_limite_pago,monto_comprometido,validacion_exitosa,created_at,valores_dinamicos',
+        select: 'cliente_id,agente_id,acuerdo,contacto_exitoso,fecha_limite_pago,monto_comprometido,validacion_exitosa,created_at,valores_dinamicos',
         cliente_id: `in.(${ids.join(',')})`,
         order: 'created_at.desc',
         limit: '1000',
@@ -379,6 +414,7 @@ async function loadGeneralPortfolioManagementBlocks(
       const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`);
       if (!Array.isArray(body)) throw new Error('GENERAL_PORTFOLIO_BLOCK_LOOKUP_FAILED');
       for (const row of body) {
+        if (isAdminManagementRow(row as Record<string, unknown>, adminAgentIds)) continue;
         const clientCode = codeById.get(String(row.cliente_id || ''));
         if (!clientCode) continue;
         const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
@@ -401,33 +437,10 @@ async function loadGeneralPortfolioManagementBlocks(
     }
   }
 
-  const openEscalationCodes = new Set<string>();
-  for (let index = 0; index < clientIds.length; index += 100) {
-    const params = new URLSearchParams({
-      select: 'cliente_id,estado',
-      cliente_id: `in.(${clientIds.slice(index, index + 100).join(',')})`,
-      estado: 'neq.Cerrado',
-      limit: '1000',
-    });
-    const { body } = await supabaseRestRequest(`escalaciones_criticas?${params.toString()}`);
-    if (!Array.isArray(body)) throw new Error('GENERAL_PORTFOLIO_ESCALATION_LOOKUP_FAILED');
-    for (const row of body) {
-      const clientCode = codeById.get(String(row.cliente_id || ''));
-      if (clientCode) openEscalationCodes.add(clientCode);
-    }
-  }
-
-  const blocks = [...recordsByCode].flatMap(([clientCode, records]) => {
+  return [...recordsByCode].flatMap(([clientCode, records]) => {
     const reason = getGeneralPortfolioManagementBlockReason(records, todayKey);
-    if (reason === 'client_closed') return [{ clientCode, reason }];
-    if (openEscalationCodes.has(clientCode)) return [{ clientCode, reason: 'escalated' }];
     return reason ? [{ clientCode, reason }] : [];
   });
-  const blockedCodes = new Set(blocks.map((block) => block.clientCode));
-  openEscalationCodes.forEach((clientCode) => {
-    if (!blockedCodes.has(clientCode)) blocks.push({ clientCode, reason: 'escalated' });
-  });
-  return blocks;
 }
 
 export default async function handler(req: any, res: any) {
@@ -601,6 +614,7 @@ export default async function handler(req: any, res: any) {
 
     const managedAgentId = inspectedAgentId
       || (context.agent.rol !== 'admin' ? context.agent.id : '');
+    const adminAgentIds = managedAgentId ? await loadAdminAgentIds() : new Set<string>();
     if (managedAgentId && assignedCodesForStates) {
       try {
         const managedResult = await loadManagedSummaries(
@@ -609,6 +623,7 @@ export default async function handler(req: any, res: any) {
           assignedCodesForStates,
           managedAgentId,
           context.agent.rol !== 'admin' && !inspectedAgentId,
+          adminAgentIds,
         );
         managed = managedResult.summaries;
         managedClientRows = managedResult.clientRows;
@@ -662,6 +677,7 @@ export default async function handler(req: any, res: any) {
                   assignedCodesForStates,
                   managedAgentId,
                   context.agent.rol !== 'admin' && !inspectedAgentId,
+                  adminAgentIds,
                 );
                 managed = refreshedManaged.summaries;
                 managedClientRows = refreshedManaged.clientRows;
@@ -703,6 +719,7 @@ export default async function handler(req: any, res: any) {
         generalPortfolioManagementBlocks = await loadGeneralPortfolioManagementBlocks(
           managedClientRows,
           elSalvadorDateKey(new Date()),
+          adminAgentIds,
         );
         generalPortfolioManagementBlocksVerified = true;
       } catch (error) {

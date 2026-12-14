@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getGeneralPortfolioManagementBlockReason } from '../src/utils/managementEligibility.ts';
+import {
+  REMOVED_FROM_AGENT_LISTS_REASONS,
+  getGeneralPortfolioManagementBlockReason,
+} from '../src/utils/managementEligibility.ts';
 
 const today = '2026-11-27';
 
@@ -101,4 +104,10 @@ test('former close and escalation tipifications no longer remove clients from ag
     };
     assert.equal(getGeneralPortfolioManagementBlockReason([record], '2026-12-01'), 'rescheduled_future', code);
   }
+});
+
+test('escalated clients remain eligible for agent lists and management', () => {
+  assert.equal(REMOVED_FROM_AGENT_LISTS_REASONS.has('escalated'), false);
+  assert.equal(REMOVED_FROM_AGENT_LISTS_REASONS.has('client_closed'), true);
+  assert.equal(REMOVED_FROM_AGENT_LISTS_REASONS.has('client_current'), true);
 });
