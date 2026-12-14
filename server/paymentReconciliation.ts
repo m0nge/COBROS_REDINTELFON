@@ -346,7 +346,6 @@ export function verifySanPromiseInvoicesForMonth(
   if (
     !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
     || !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)
-    || invoices.some((invoice) => !getSanInvoiceIssueDate(invoice))
   ) {
     return { status: 'unknown', amount: 0 };
   }
@@ -355,9 +354,10 @@ export function verifySanPromiseInvoicesForMonth(
   if (overdueBalanceStatus === 'unpaid') return { status: 'unpaid', amount: 0 };
   if (overdueBalanceStatus === 'unknown') return { status: 'unknown', amount: 0 };
 
-  const monthInvoices = invoices.filter((invoice) =>
-    getSanInvoiceIssueDate(invoice).slice(0, 7) === month,
-  );
+  const monthInvoices = invoices.filter((invoice) => {
+    const issueDate = getSanInvoiceIssueDate(invoice) || getSanInvoiceDueDate(invoice);
+    return issueDate.slice(0, 7) === month;
+  });
   let amount = 0;
   let hasFutureOutstandingInvoice = false;
   let nextAvailableOn = '';
@@ -366,30 +366,15 @@ export function verifySanPromiseInvoicesForMonth(
     const status = normalizeInvoiceStatus(invoice.estado);
     if (isVoidedInvoiceStatus(status)) continue;
 
+    const outstanding = getSanInvoiceOutstanding(invoice);
+    if (outstanding === null) return { status: 'unknown', amount: 0 };
+
     const total = parseAmount(invoice.valordoc);
-    if (status === 'PAGADO' || status === 'PAGADA' || status === 'PAID') {
-      if (total === null) return { status: 'unknown', amount: 0 };
-      amount += total;
+    if (outstanding <= 0.01) {
+      if (total !== null) amount += total;
       continue;
     }
 
-    let outstanding = 0;
-    if (status.includes('PARCIAL')) {
-      const paid = parseAmount(invoice.pago);
-      if (total === null || paid === null) return { status: 'unknown', amount: 0 };
-      if (isBalanceCleared(total, paid)) {
-        amount += total;
-        continue;
-      }
-      outstanding = Math.max(0, total - paid);
-    } else if (status.startsWith('PENDIENTE') || ['POR PAGAR', 'NO PAGADO', 'UNPAID', 'OPEN'].includes(status)) {
-      if (total === null) return { status: 'unknown', amount: 0 };
-      outstanding = Math.max(0, total);
-    } else {
-      return { status: 'unknown', amount: 0 };
-    }
-
-    if (outstanding <= 0.01) continue;
     const dueDate = getSanInvoiceDueDate(invoice);
     if (!dueDate) return { status: 'unknown', amount: 0 };
     if (dueDate <= asOfDate) return { status: 'unpaid', amount: 0 };
@@ -481,8 +466,18 @@ export async function verifySanClientPromiseMonth(
   asOfDate = getElSalvadorDateKey(),
 ): Promise<SanPromisePaymentCheck> {
   const invoices = await getInvoices(country, clientCode);
-  if (!invoices) return { status: 'unknown', amount: 0 };
-  return verifySanPromiseInvoicesForMonth(invoices, month, asOfDate);
+  if (!invoices) {
+    console.warn(`[san-promise] ${country}:${clientCode} month=${month} status=unknown reason=NO_SAN_RESPONSE`);
+    return { status: 'unknown', amount: 0 };
+  }
+  const result = verifySanPromiseInvoicesForMonth(invoices, month, asOfDate);
+  if (result.status === 'unknown') {
+    const sample = invoices.find((inv) => getSanInvoiceOutstanding(inv) === null || !getSanInvoiceDueDate(inv));
+    console.warn(
+      `[san-promise] ${country}:${clientCode} month=${month} count=${invoices.length} status=unknown sampleEstado=${String(sample?.estado ?? '')} sampleVence=${String(sample?.fechavence ?? sample?.fechaVence ?? '')}`,
+    );
+  }
+  return result;
 }
 
 async function mapWithConcurrency<T, R>(
