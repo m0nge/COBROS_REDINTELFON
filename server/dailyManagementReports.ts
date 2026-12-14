@@ -20,15 +20,21 @@ const DELIVERY_RETRY_DELAY_MS = 15 * 60 * 1000;
 const DELIVERY_CLAIM_STALE_MS = 30 * 60 * 1000;
 
 function smtpTransport() {
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT);
-  const user = process.env.SMTP_USER;
-  const password = process.env.SMTP_PASSWORD;
-  if (!host || !Number.isInteger(port) || port <= 0 || !user || !password) {
-    throw new Error('SMTP_CONFIGURATION_INCOMPLETE');
+  const host = String(process.env.SMTP_HOST || '').trim();
+  const rawPort = String(process.env.SMTP_PORT || '').trim();
+  const port = rawPort ? Number(rawPort) : 587;
+  const user = String(process.env.SMTP_USER || '').trim();
+  const password = String(process.env.SMTP_PASSWORD || process.env.SMTP_PASS || '').trim();
+  const missing: string[] = [];
+  if (!host) missing.push('SMTP_HOST');
+  if (!Number.isInteger(port) || port <= 0) missing.push('SMTP_PORT');
+  if (!user) missing.push('SMTP_USER');
+  if (!password) missing.push('SMTP_PASSWORD');
+  if (missing.length > 0) {
+    throw new Error(`SMTP_CONFIGURATION_INCOMPLETE:${missing.join(',')}`);
   }
   return {
-    from: process.env.SMTP_FROM || user,
+    from: String(process.env.SMTP_FROM || '').trim() || user,
     transport: nodemailer.createTransport({
       host,
       port,
@@ -39,6 +45,21 @@ function smtpTransport() {
       socketTimeout: 30000,
     }),
   };
+}
+
+export async function loadDailyReportLogo(): Promise<Buffer | null> {
+  const candidates = [
+    new URL('../dist/red_logo.jpg', import.meta.url),
+    new URL('../public/red_logo.jpg', import.meta.url),
+  ];
+  for (const candidate of candidates) {
+    try {
+      return await readFile(fileURLToPath(candidate));
+    } catch {
+      // Try next candidate path.
+    }
+  }
+  return null;
 }
 
 function previousElSalvadorDateKey(date = new Date()): string {
@@ -214,11 +235,20 @@ function safeErrorCode(error: unknown): string {
     return reference ? `${error.code}:${reference}` : error.code;
   }
   const message = error instanceof Error ? error.message : '';
-  if (/^[A-Z0-9_:-]+$/.test(message)) return message;
-  const code = error && typeof error === 'object' && 'code' in error
-    ? String(error.code || '')
-    : '';
-  if (/^[A-Z0-9_:-]+$/i.test(code)) return code.toUpperCase();
+  if (/^[A-Z0-9_:,-]+$/.test(message)) return message;
+  const parts: string[] = [];
+  if (error && typeof error === 'object') {
+    if ('code' in error && /^[A-Z0-9_:-]+$/i.test(String(error.code || ''))) {
+      parts.push(String(error.code).toUpperCase());
+    }
+    if ('responseCode' in error && Number.isInteger(Number(error.responseCode))) {
+      parts.push(`SMTP_${Number(error.responseCode)}`);
+    }
+    if ('command' in error && /^[A-Z0-9_-]+$/i.test(String(error.command || ''))) {
+      parts.push(String(error.command).toUpperCase());
+    }
+  }
+  if (parts.length > 0) return parts.join(':');
   const name = error instanceof Error ? error.name : '';
   return /^[A-Z][A-Za-z0-9]*$/.test(name) ? name.toUpperCase() : 'UNKNOWN_ERROR';
 }
@@ -237,22 +267,31 @@ export async function runDailyManagementReports(now = new Date()) {
   const oldestDate = shiftDateKey(reportDate, -(REPORT_BACKFILL_DAYS - 1));
   const oldestRange = elSalvadorDayRange(oldestDate);
   const reportRange = elSalvadorDayRange(reportDate);
-  const recipientEmails = REPORT_RECIPIENTS.map((recipient) => recipient.email);
+  const recipientEmailSet = new Set(
+    REPORT_RECIPIENTS.map((recipient) => recipient.email.trim().toLowerCase()),
+  );
   const agentParams = new URLSearchParams({
     select: 'id,email,nombre,pais',
-    email: `in.(${recipientEmails.join(',')})`,
     rol: 'eq.agente',
     estado: 'eq.activo',
-    limit: '10',
+    limit: '200',
   });
   const { body: agentRows } = await supabaseRestRequest(`agentes?${agentParams.toString()}`);
   if (!Array.isArray(agentRows)) throw new Error('DAILY_REPORT_AGENT_LOOKUP_INVALID');
 
-  const activeAgents = new Map<string, { id: string; country: string }>(
-    agentRows.map((agent: Record<string, unknown>) => [
-      String(agent.email || '').trim().toLowerCase(),
-      { id: String(agent.id || ''), country: String(agent.pais || '') },
-    ]),
+  const activeAgents = new Map<string, { id: string; country: string; name: string }>(
+    agentRows
+      .filter((agent: Record<string, unknown>) =>
+        recipientEmailSet.has(String(agent.email || '').trim().toLowerCase()),
+      )
+      .map((agent: Record<string, unknown>) => [
+        String(agent.email || '').trim().toLowerCase(),
+        {
+          id: String(agent.id || ''),
+          country: String(agent.pais || ''),
+          name: String(agent.nombre || '').trim(),
+        },
+      ]),
   );
   const activeIds = [...new Set([...activeAgents.values()].map((agent) => agent.id).filter(Boolean))];
   if (activeIds.length === 0) throw new Error('DAILY_REPORT_AGENTS_NOT_FOUND');
@@ -331,8 +370,7 @@ export async function runDailyManagementReports(now = new Date()) {
   }
 
   const { transport, from } = smtpTransport();
-  const logoPath = fileURLToPath(new URL('../public/red_logo.jpg', import.meta.url));
-  const logo = await readFile(logoPath);
+  const logo = await loadDailyReportLogo();
   let sent = 0;
   let skipped = 0;
   let failed = 0;
@@ -368,7 +406,7 @@ export async function runDailyManagementReports(now = new Date()) {
           continue;
         }
         const country = recipient.country;
-        const agentName = String(report?.nombre_agente || recipient.email);
+        const agentName = String(report?.nombre_agente || agent.name || recipient.email);
         const subject = `Reporte diario de cobranza · ${country === 'SV' ? 'El Salvador' : 'Guatemala'} · ${dateLabel(date, country)}`;
         const html = createDailyReportEmailHtml({ dateKey: date, rows }, { agentName, country });
         await supabaseRestRequest('reportes_agenda_diaria?on_conflict=agente_id,fecha', {
@@ -378,7 +416,7 @@ export async function runDailyManagementReports(now = new Date()) {
             agente_id: agent.id,
             fecha: date,
             pais: country,
-            nombre_agente: String(report?.nombre_agente || recipient.email),
+            nombre_agente: agentName,
             filas: rows,
             actualizado_en: new Date().toISOString(),
           }),
@@ -419,7 +457,7 @@ export async function runDailyManagementReports(now = new Date()) {
             subject,
             text: `Reporte diario de cobranza de ${agentName} · ${date}. Gestiones: ${rows.length}.`,
             html,
-            attachments: [{ filename: 'red_logo.jpg', content: logo, cid: 'red-logo' }],
+            ...(logo ? { attachments: [{ filename: 'red_logo.jpg', content: logo, cid: 'red-logo' }] } : {}),
           });
           const updateParams = new URLSearchParams({
             agente_id: `eq.${agent.id}`,
@@ -463,8 +501,8 @@ export async function runDailyManagementReports(now = new Date()) {
 export function startDailyManagementReportJob() {
   try {
     smtpTransport().transport.close();
-  } catch {
-    console.error('[daily report] Scheduler disabled: SMTP configuration is incomplete.');
+  } catch (error) {
+    console.error(`[daily report] Scheduler disabled: ${safeErrorCode(error)}.`);
     return () => undefined;
   }
 
