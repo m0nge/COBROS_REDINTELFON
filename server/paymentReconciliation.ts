@@ -413,7 +413,7 @@ export function verifySanPromiseInvoicesForMonth(
   return { status: 'not_due', amount: 0 };
 }
 
-async function getInvoices(country: Country, clientCode: string): Promise<Record<string, unknown>[] | null> {
+export async function getInvoices(country: Country, clientCode: string): Promise<Record<string, unknown>[] | null> {
   const sanApiKey = String(process.env.SAN_API_KEY || '').trim();
   // SAN's invoice table is slow; a single short attempt was leaving most of the
   // portfolio "not verified" even though a manual lookup succeeds.

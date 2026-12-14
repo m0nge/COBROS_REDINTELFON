@@ -1,0 +1,296 @@
+import { getElSalvadorDateKey } from './managementDates.js';
+import { getInvoices, summarizeSanPortfolioInvoices } from './paymentReconciliation.js';
+import { supabaseRestRequest } from './supabaseAuth.js';
+import type { SapCountry } from './sapCobrosPortfolio.js';
+
+export interface SapInactiveClient {
+  code: string;
+  name: string;
+  status: 'Inactivo';
+  country: SapCountry;
+}
+
+export interface InactiveFillerClient extends SapInactiveClient {
+  isInactive: true;
+  daysArrears: number;
+  totalDebt: number;
+  moraRange: string;
+  debtVerified: true;
+}
+
+interface InactiveSnapshot {
+  country: SapCountry;
+  clients: SapInactiveClient[];
+  codes: Set<string>;
+  dateKey: string;
+  lastSync: string;
+}
+
+const inactiveSnapshots = new Map<SapCountry, InactiveSnapshot>();
+const inactiveRefreshes = new Map<SapCountry, Promise<InactiveSnapshot>>();
+
+const SAN_PROBE_CONCURRENCY = 6;
+const SAN_PROBE_MAX_CLIENTS = 48;
+const SAN_PROBE_BUDGET_MS = 12000;
+
+export function clearSapInactivePortfolioCache(country?: SapCountry) {
+  if (country) {
+    inactiveSnapshots.delete(country);
+    inactiveRefreshes.delete(country);
+    return;
+  }
+  inactiveSnapshots.clear();
+  inactiveRefreshes.clear();
+}
+
+function getInactiveApiKey(): string {
+  return String(process.env.SAP_INACTIVE_API_KEY || process.env.SAP_API_KEY || '').trim();
+}
+
+export function parseInactiveSapPayload(
+  payload: unknown,
+  country: SapCountry,
+): SapInactiveClient[] {
+  if (!Array.isArray(payload)) return [];
+  const seen = new Set<string>();
+  const clients: SapInactiveClient[] = [];
+  for (const raw of payload) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    const code = String(
+      record.CardCode || record.cardCode || record.Codigo || record.codigo || record.code || '',
+    ).trim().toUpperCase();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const name = String(
+      record.CardName || record.cardName || record.Nombre || record.nombre || record.name || code,
+    ).trim();
+    clients.push({
+      code,
+      name: name || code,
+      status: 'Inactivo',
+      country,
+    });
+  }
+  return clients;
+}
+
+export async function refreshSapInactivePortfolio(country: SapCountry): Promise<InactiveSnapshot> {
+  const pending = inactiveRefreshes.get(country);
+  if (pending) return pending;
+
+  const refresh = (async () => {
+    const apiKey = getInactiveApiKey();
+    if (!apiKey) throw new Error('SAP_INACTIVE_NOT_CONFIGURED');
+
+    const url = new URL('https://sapapi.red.com.sv/api/Cliente/consultainactivo');
+    url.searchParams.set('var_pais', country);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let response: Response;
+    try {
+      response = await fetch(url.toString(), {
+        method: 'GET',
+        headers: { 'x-api-key': apiKey, Accept: 'application/json' },
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+    } catch {
+      throw new Error('SAP_INACTIVE_UNAVAILABLE');
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (!response.ok) throw new Error(`SAP_INACTIVE_HTTP_${response.status}`);
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error('SAP_INACTIVE_INVALID_JSON');
+    }
+    const clients = parseInactiveSapPayload(payload, country);
+    const snapshot: InactiveSnapshot = {
+      country,
+      clients,
+      codes: new Set(clients.map((client) => client.code)),
+      dateKey: getElSalvadorDateKey(),
+      lastSync: new Date().toISOString(),
+    };
+    inactiveSnapshots.set(country, snapshot);
+    return snapshot;
+  })();
+
+  inactiveRefreshes.set(country, refresh);
+  try {
+    return await refresh;
+  } finally {
+    if (inactiveRefreshes.get(country) === refresh) inactiveRefreshes.delete(country);
+  }
+}
+
+export async function getSapInactivePortfolio(country: SapCountry): Promise<InactiveSnapshot> {
+  const currentDateKey = getElSalvadorDateKey();
+  const cached = inactiveSnapshots.get(country);
+  if (cached?.dateKey === currentDateKey) return cached;
+  return refreshSapInactivePortfolio(country);
+}
+
+export async function isInactiveSapClientCode(
+  country: SapCountry,
+  clientCode: string,
+): Promise<boolean> {
+  const normalized = String(clientCode || '').trim().toUpperCase();
+  if (!normalized) return false;
+  try {
+    const snapshot = await getSapInactivePortfolio(country);
+    return snapshot.codes.has(normalized);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Selects verified positive-mora inactive clients sorted by lowest daysArrears
+ * first (e.g. 30 days before 365 days) to fill remaining daily agenda slots
+ * strictly after all active clients have been scheduled.
+ */
+export function sortInactiveFillersByLowestMora<
+  T extends { code: string; daysArrears: number; totalDebt: number; debtVerified?: boolean }
+>(clients: Iterable<T>): T[] {
+  return [...clients]
+    .filter((client) =>
+      client.debtVerified !== false
+      && Number.isFinite(Number(client.daysArrears))
+      && Number(client.daysArrears) > 0
+      && Number.isFinite(Number(client.totalDebt))
+      && Number(client.totalDebt) > 0
+    )
+    .sort((left, right) => {
+      const moraDiff = Number(left.daysArrears) - Number(right.daysArrears);
+      if (moraDiff !== 0) return moraDiff;
+      const debtDiff = Number(right.totalDebt) - Number(left.totalDebt);
+      if (debtDiff !== 0) return debtDiff;
+      return left.code.localeCompare(right.code);
+    });
+}
+
+export async function selectInactiveFillerClients(
+  country: SapCountry,
+  neededCount: number,
+  excludeCodes: Iterable<string> = [],
+): Promise<InactiveFillerClient[]> {
+  const target = Math.max(0, Math.min(40, Math.floor(neededCount)));
+  if (target === 0) return [];
+
+  const excluded = new Set(
+    [...excludeCodes].map((code) => String(code || '').trim().toUpperCase()).filter(Boolean),
+  );
+  const snapshot = await getSapInactivePortfolio(country);
+  const candidates = snapshot.clients.filter((client) => !excluded.has(client.code));
+  if (candidates.length === 0) return [];
+
+  const byCode = new Map(candidates.map((client) => [client.code, client]));
+  const verified = new Map<string, InactiveFillerClient>();
+  const checkedInDb = new Set<string>();
+
+  // 1. Check cached SAN snapshots in Supabase `clientes` for these inactive codes.
+  const candidateCodes = [...byCode.keys()];
+  for (let index = 0; index < candidateCodes.length; index += 100) {
+    const batch = candidateCodes.slice(index, index + 100);
+    try {
+      const params = new URLSearchParams({
+        select: 'codigo,dias_mora,total_deuda,rango_mora,updated_at',
+        pais: `eq.${country}`,
+        codigo: `in.(${batch.join(',')})`,
+        limit: '1000',
+      });
+      const { body } = await supabaseRestRequest(`clientes?${params.toString()}`);
+      if (!Array.isArray(body)) continue;
+      for (const row of body) {
+        const code = String(row.codigo || '').trim().toUpperCase();
+        const client = byCode.get(code);
+        if (!client) continue;
+        const updatedAt = Date.parse(String(row.updated_at || ''));
+        const isFresh = Number.isFinite(updatedAt) && Date.now() - updatedAt <= 72 * 60 * 60 * 1000;
+        if (!isFresh) continue;
+        checkedInDb.add(code);
+        const daysArrears = Number(row.dias_mora);
+        const totalDebt = Number(row.total_deuda);
+        const moraRange = String(row.rango_mora || '0-30');
+        if (Number.isFinite(daysArrears) && daysArrears > 0 && Number.isFinite(totalDebt) && totalDebt > 0) {
+          verified.set(code, {
+            ...client,
+            isInactive: true,
+            daysArrears,
+            totalDebt,
+            moraRange,
+            debtVerified: true,
+          });
+        }
+      }
+    } catch {
+      // Fall through to live SAN probing if cached lookup fails.
+    }
+  }
+
+  // 2. If fewer than needed have cached positive mora, probe SAN directly in bounded batches.
+  if (verified.size < target) {
+    const todayKey = getElSalvadorDateKey();
+    const toProbe = candidates
+      .filter((client) => !checkedInDb.has(client.code))
+      .slice(0, SAN_PROBE_MAX_CLIENTS);
+    const deadline = Date.now() + SAN_PROBE_BUDGET_MS;
+    const upsertRows: Array<Record<string, unknown>> = [];
+
+    let cursor = 0;
+    const workers = Array.from(
+      { length: Math.min(SAN_PROBE_CONCURRENCY, toProbe.length) },
+      async () => {
+        while (cursor < toProbe.length && Date.now() < deadline) {
+          const current = toProbe[cursor++];
+          const invoices = await getInvoices(country, current.code);
+          if (!invoices) continue;
+          const sanSummary = summarizeSanPortfolioInvoices(invoices, todayKey);
+          if (!sanSummary) continue;
+          const nowIso = new Date().toISOString();
+          upsertRows.push({
+            pais: country,
+            codigo: current.code,
+            nombre: current.name,
+            total_deuda: sanSummary.totalDebt,
+            dias_mora: sanSummary.daysArrears,
+            rango_mora: sanSummary.moraRange,
+            updated_at: nowIso,
+          });
+          if (sanSummary.daysArrears > 0 && sanSummary.totalDebt > 0) {
+            verified.set(current.code, {
+              ...current,
+              isInactive: true,
+              daysArrears: sanSummary.daysArrears,
+              totalDebt: sanSummary.totalDebt,
+              moraRange: sanSummary.moraRange,
+              debtVerified: true,
+            });
+          }
+        }
+      },
+    );
+    await Promise.all(workers);
+
+    if (upsertRows.length > 0) {
+      try {
+        for (let index = 0; index < upsertRows.length; index += 100) {
+          await supabaseRestRequest('clientes?on_conflict=pais,codigo', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify(upsertRows.slice(index, index + 100)),
+          });
+        }
+      } catch {
+        // Non-fatal: still return verified fillers for today.
+      }
+    }
+  }
+
+  return sortInactiveFillersByLowestMora(verified.values()).slice(0, target);
+}
