@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  clearSapInactivePortfolioCache,
   filterInactiveCandidatesForAgent,
   parseInactiveSapPayload,
   preferLatestInactiveHistoryOwners,
+  selectInactiveFillerClients,
   sortInactiveFillersByLowestMora,
 } from '../server/sapInactivePortfolio.ts';
 import {
@@ -481,4 +483,79 @@ test('latest active-agent management overrides stale inactive ownership and bloc
   assert.deepEqual(forNelson.allowedCandidates.map((client) => client.code), ['CL-NELSON']);
   assert.deepEqual(forMirna.blockedOwnerCodes, ['CL-NELSON', 'CL-CONFLICT']);
   assert.deepEqual(forNelson.blockedOwnerCodes, ['CL-HECTOR', 'CL-CONFLICT']);
+});
+
+test('inactive filler selection returns while SAN verification runs and exposes completed results on retry', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const country = 'GT';
+  const codes = Array.from({ length: 5 }, (_, index) => `INACTIVE-TEST-${index + 1}`);
+  let cachedRows: Array<Record<string, unknown>> = [];
+  const asOfDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const dueDate = new Date(Date.parse(`${asOfDate}T00:00:00Z`) - 86400000)
+    .toISOString()
+    .slice(0, 10);
+
+  process.env.SUPABASE_URL = 'https://supabase.example.invalid';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'unit-test-only';
+  clearSapInactivePortfolioCache(country);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (url.hostname === 'sapapi.red.com.sv') {
+      return Response.json(codes.map((CardCode) => ({
+        CardCode,
+        CardName: CardCode,
+      })));
+    }
+    if (url.hostname === 'supabase.example.invalid' && url.pathname.endsWith('/rest/v1/clientes')) {
+      if (method === 'POST') {
+        const upserts = JSON.parse(String(init?.body || '[]')) as Array<Record<string, unknown>>;
+        cachedRows = [...cachedRows, ...upserts];
+        return new Response(null, { status: 204 });
+      }
+      return Response.json(cachedRows);
+    }
+    if (url.hostname === 'san.red.com.sv') {
+      return Response.json([{
+        fechaEmision: dueDate,
+        fechavence: dueDate,
+        estado: 'PENDIENTE',
+        valordoc: '100.00',
+      }]);
+    }
+    throw new Error(`Unexpected request to ${url.hostname}${url.pathname}`);
+  }) as typeof fetch;
+
+  try {
+    const initial = await selectInactiveFillerClients(country, 2);
+    assert.deepEqual(initial.clients, []);
+    assert.equal(initial.scanPending, true);
+    assert.equal(initial.eligibleOwnerCount, codes.length);
+    assert.equal(initial.candidateCount, codes.length);
+
+    let completed = initial;
+    const deadline = Date.now() + 2000;
+    while (completed.scanPending && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      completed = await selectInactiveFillerClients(country, 2);
+    }
+
+    assert.equal(completed.scanPending, false);
+    assert.equal(completed.clients.length, 2);
+    assert.equal(completed.clients.every((client) => client.debtVerified), true);
+  } finally {
+    clearSapInactivePortfolioCache(country);
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+  }
 });
