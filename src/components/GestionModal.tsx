@@ -480,6 +480,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [pbxCalls, setPbxCalls] = useState<PbxCallOption[]>([]);
   const [pbxCallsLoading, setPbxCallsLoading] = useState(false);
   const [pbxCallsError, setPbxCallsError] = useState('');
+  const [pbxSearchRequested, setPbxSearchRequested] = useState(false);
   const [selectedPbxCallId, setSelectedPbxCallId] = useState('');
   const [pbxAudioError, setPbxAudioError] = useState('');
   const [pbxAudioRefreshKey, setPbxAudioRefreshKey] = useState(0);
@@ -530,12 +531,18 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     setPbxDestinationPhone(String(pbxDestinationDefault));
     setAppliedPbxDestinationPhone(String(pbxDestinationDefault));
     setSelectedPbxCallId('');
+    setPbxSearchRequested(false);
     setPbxTranscriptReview(null);
     setPbxTranscriptCallId('');
   }, [client.code, client.country, pbxRangeEnd, pbxRangeStart, pbxDestinationDefault]);
 
   useEffect(() => {
-    if (managementType !== 'Llamada') return;
+    if (managementType !== 'Llamada') {
+      setPbxSearchRequested(false);
+      return;
+    }
+    if (!pbxSearchRequested) return;
+    setPbxSearchRequested(false);
 
     let isMounted = true;
     setPbxCallsLoading(true);
@@ -605,6 +612,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     appliedPbxRangeFrom,
     appliedPbxRangeTo,
     appliedPbxDestinationPhone,
+    pbxSearchRequested,
     pbxRefreshKey,
     activeAgent?.email,
     activeAgent?.pbxExtension,
@@ -707,6 +715,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     setAppliedPbxRangeFrom(pbxRangeFrom);
     setAppliedPbxRangeTo(pbxRangeTo);
     setAppliedPbxDestinationPhone(pbxDestinationPhone);
+    setPbxSearchRequested(true);
     setPbxRefreshKey((value) => value + 1);
   };
 
@@ -3462,6 +3471,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                               type="button"
                               onClick={() => {
                                 setPbxAudioError('');
+                                setPbxSearchRequested(true);
                                 setPbxRefreshKey((value) => value + 1);
                                 setPbxAudioRefreshKey((value) => value + 1);
                               }}
@@ -3487,7 +3497,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   <p className="text-[11px] text-slate-400">
                     {successfulContact === 'No'
                       ? 'No hubo contacto: puedes guardar la reprogramación sin una llamada PBX seleccionada. Si encuentras la llamada, puedes asociarla de forma opcional.'
-                      : 'Selecciona una llamada PBX para registrar por teléfono. Si el contacto fue por otro medio, cambia a Correo o WhatsApp; el resto de tus notas permanece.'}
+                      : !pbxCallsLoading && !pbxCallsError
+                        ? 'Pulsa “Actualizar” para buscar llamadas cuando necesites consultar la PBX.'
+                        : 'Selecciona una llamada PBX para registrar por teléfono. Si el contacto fue por otro medio, cambia a Correo o WhatsApp; el resto de tus notas permanece.'}
                   </p>
                 )}
               </div>
