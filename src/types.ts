@@ -435,6 +435,7 @@ export interface RealClient360Data {
   payments: SanPayment[];
   equipment: SanEquipment[];
   summary: SanSummary;
+  loadedSections?: string[];
 }
 
 export interface InteractionHistoryItem {

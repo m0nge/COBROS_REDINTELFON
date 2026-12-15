@@ -5,7 +5,12 @@ import {
   respondAuthError,
 } from '../server/supabaseAuth.js';
 
-const sanCache = new Map<string, { timestamp: number; data: any }>();
+const SAN_CACHE_TTL_MS = 15 * 60 * 1000;
+const sanCache = new Map<string, {
+  timestamp: number;
+  data: any;
+  loadedAt: Record<string, number>;
+}>();
 const inFlightRequests = new Map<string, Promise<any>>();
 const sanApiKey = String(process.env.SAN_API_KEY || '').trim();
 
@@ -115,12 +120,20 @@ export default async function handler(req: any, res: any) {
     || (req.url && new URL(req.url, 'http://localhost').searchParams.get('refresh'))
     || '';
   const forceRefresh = ['1', 'true', 'yes'].includes(String(queryRefresh).toLowerCase());
+  const querySection = req.query?.section
+    || (req.url && new URL(req.url, 'http://localhost').searchParams.get('section'))
+    || 'all';
+  const section = String(querySection).toLowerCase();
+  const supportedSections = ['all', 'core', 'anexos', 'servicios', 'pagos', 'equipos'];
 
   if (!cliente) {
     return res.status(400).json({ success: false, error: 'Código de cliente requerido' });
   }
   if (pais !== 'SV' && pais !== 'GT') {
     return res.status(400).json({ success: false, error: 'INVALID_COUNTRY' });
+  }
+  if (!supportedSections.includes(section)) {
+    return res.status(400).json({ success: false, error: 'INVALID_SECTION' });
   }
   try {
     await assertAgentClientAccess(context, pais, cliente);
@@ -129,17 +142,27 @@ export default async function handler(req: any, res: any) {
   }
 
   const cacheKey = `${pais}_${cliente}`;
+  const inFlightKey = `${cacheKey}:${section}`;
   const now = Date.now();
-  if (!forceRefresh && sanCache.has(cacheKey)) {
-    const cached = sanCache.get(cacheKey)!;
-    if (now - cached.timestamp < 15 * 60 * 1000) {
+  const cached = sanCache.get(cacheKey);
+  const sectionsToCheck = section === 'all'
+    ? ['core', 'anexos', 'servicios', 'pagos', 'equipos']
+    : [section];
+  if (!forceRefresh && cached) {
+    const isFresh = sectionsToCheck.every((cachedSection) => {
+      const loadedAt = cached.loadedAt[cachedSection] ?? (
+        cached.data.loadedSections ? 0 : cached.timestamp
+      );
+      return loadedAt > 0 && now - loadedAt < SAN_CACHE_TTL_MS;
+    });
+    if (isFresh) {
       return res.status(200).json({ success: true, data: cached.data });
     }
   }
 
-  if (!forceRefresh && inFlightRequests.has(cacheKey)) {
+  if (!forceRefresh && inFlightRequests.has(inFlightKey)) {
     try {
-      const data = await inFlightRequests.get(cacheKey)!;
+      const data = await inFlightRequests.get(inFlightKey)!;
       return res.status(200).json({ success: true, data });
     } catch {
       // Fall through to retry
@@ -147,18 +170,36 @@ export default async function handler(req: any, res: any) {
   }
 
   const fetchPromise = (async () => {
+    const requested = (name: string) =>
+      section === 'all'
+      || (section === 'core' && (name === 'info' || name === 'facturas'))
+      || section === name;
     const [infoResult, anexosResult, facturasResult, claimsResult, pagosResult, equiposResult] = await Promise.all([
-      fetchSanSubEndpoint('infoClienteSap', cliente, pais, 15000),
-      fetchSanSubEndpoint('informacionAnexos.html', cliente, pais, 15000),
-      fetchSanSubEndpoint('tablaFacturaR.html', cliente, pais, 35000),
-      fetchSanSubEndpoint('tablaServicioR.html', cliente, pais, 15000),
-      fetchSanSubEndpoint('pagosCliente', cliente, pais, 15000),
-      fetchSanSubEndpoint('equiposUbicacion', cliente, pais, 25000),
+      requested('info') ? fetchSanSubEndpoint('infoClienteSap', cliente, pais, 15000) : Promise.resolve(null),
+      requested('anexos') ? fetchSanSubEndpoint('informacionAnexos.html', cliente, pais, 15000) : Promise.resolve(null),
+      requested('facturas') ? fetchSanSubEndpoint('tablaFacturaR.html', cliente, pais, 35000) : Promise.resolve(null),
+      requested('servicios') ? fetchSanSubEndpoint('tablaServicioR.html', cliente, pais, 15000) : Promise.resolve(null),
+      requested('pagos') ? fetchSanSubEndpoint('pagosCliente', cliente, pais, 15000) : Promise.resolve(null),
+      requested('equipos') ? fetchSanSubEndpoint('equiposUbicacion', cliente, pais, 25000) : Promise.resolve(null),
     ]);
 
-    if (!facturasResult.ok) {
-      throw new Error(facturasResult.error);
+    const isCoreRequest = section === 'all' || section === 'core';
+    if (isCoreRequest && !facturasResult?.ok) {
+      throw new Error(facturasResult?.error || 'No se pudo obtener el detalle de facturas de SAN.');
     }
+    const sectionResult = section === 'anexos'
+      ? anexosResult
+      : section === 'servicios'
+        ? claimsResult
+        : section === 'pagos'
+          ? pagosResult
+          : section === 'equipos'
+            ? equiposResult
+            : null;
+    if (sectionResult && !sectionResult.ok) {
+      throw new Error(sectionResult.error);
+    }
+    const cachedData = sanCache.get(cacheKey)?.data;
     const endpointResults = [
       ['infoClienteSap', infoResult],
       ['informacionAnexos.html', anexosResult],
@@ -168,25 +209,38 @@ export default async function handler(req: any, res: any) {
       ['equiposUbicacion', equiposResult],
     ] as const;
     const endpointWarnings = endpointResults
-      .filter(([, result]) => !result.ok)
-      .map(([, result]) => result.error);
-    const infoRaw = infoResult.ok ? infoResult.data : null;
-    const anexosRaw = anexosResult.ok ? anexosResult.data : null;
-    const facturasRaw = facturasResult.data;
-    const claimsRaw = claimsResult.ok ? claimsResult.data : null;
-    const pagosRaw = pagosResult.ok ? pagosResult.data : null;
-    const equiposRaw = equiposResult.ok ? equiposResult.data : null;
+      .flatMap(([, result]) => result && !result.ok ? [result.error] : []);
+    const infoRaw = infoResult?.ok ? infoResult.data : null;
+    const anexosRaw = anexosResult?.ok ? anexosResult.data : null;
+    const facturasRaw = facturasResult?.ok ? facturasResult.data : null;
+    const claimsRaw = claimsResult?.ok ? claimsResult.data : null;
+    const pagosRaw = pagosResult?.ok ? pagosResult.data : null;
+    const equiposRaw = equiposResult?.ok ? equiposResult.data : null;
 
-    const clientInfo = Array.isArray(infoRaw) && infoRaw.length > 0 ? infoRaw[0] : null;
-    const anexosData = Array.isArray(anexosRaw) && anexosRaw.length > 0 ? anexosRaw[0] : null;
-    const invoiceDataAvailable = Array.isArray(facturasRaw);
-    if (!invoiceDataAvailable) {
+    const clientInfo = infoResult
+      ? Array.isArray(infoRaw) && infoRaw.length > 0 ? infoRaw[0] : null
+      : cachedData?.clientInfo || null;
+    const anexosData = anexosResult
+      ? Array.isArray(anexosRaw) && anexosRaw.length > 0 ? anexosRaw[0] : null
+      : cachedData?.anexosData || null;
+    const invoiceDataAvailable = facturasResult
+      ? Array.isArray(facturasRaw)
+      : cachedData?.invoiceDataAvailable === true;
+    if (isCoreRequest && !invoiceDataAvailable) {
       throw new Error('SAN respondió, pero el detalle de facturas no tiene el formato esperado.');
     }
-    const invoices: any[] = invoiceDataAvailable ? facturasRaw : [];
-    const claims: any[] = Array.isArray(claimsRaw) ? claimsRaw : [];
-    const payments: any[] = Array.isArray(pagosRaw) ? pagosRaw : [];
-    const equipment: any[] = Array.isArray(equiposRaw) ? equiposRaw : [];
+    const invoices: any[] = facturasResult
+      ? invoiceDataAvailable ? facturasRaw : []
+      : cachedData?.invoices || [];
+    const claims: any[] = claimsResult
+      ? Array.isArray(claimsRaw) ? claimsRaw : []
+      : cachedData?.claims || [];
+    const payments: any[] = pagosResult
+      ? Array.isArray(pagosRaw) ? pagosRaw : []
+      : cachedData?.payments || [];
+    const equipment: any[] = equiposResult
+      ? Array.isArray(equiposRaw) ? equiposRaw : []
+      : cachedData?.equipment || [];
 
     // Calculate invoice totals
     let totalEmitidasMonto = 0;
@@ -196,7 +250,9 @@ export default async function handler(req: any, res: any) {
     let pendientesMonto = 0;
     let totalEmitidasCount = 0;
 
-    let invoiceBalancesComplete: boolean = invoiceDataAvailable;
+    let invoiceBalancesComplete: boolean = isCoreRequest
+      ? invoiceDataAvailable
+      : cachedData?.invoiceBalancesComplete === true;
     const currentMonthParts = new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/El_Salvador',
       year: 'numeric',
@@ -213,7 +269,7 @@ export default async function handler(req: any, res: any) {
     let mesPendientesCount = 0;
     let mesPendientesMonto = 0;
 
-    for (const f of invoices) {
+    for (const f of isCoreRequest ? invoices : []) {
       const estado = normalizeSanInvoiceStatus(f.estado);
       if (isVoidedSanInvoiceStatus(estado)) continue;
 
@@ -279,9 +335,46 @@ export default async function handler(req: any, res: any) {
       }
     }
 
+    const computedSummary = {
+      totalEmitidasCount,
+      totalEmitidasMonto: Math.round(totalEmitidasMonto * 100) / 100,
+      pagadasCount,
+      pagadasMonto: Math.round(pagadasMonto * 100) / 100,
+      pendientesCount,
+      pendientesMonto: Math.round(pendientesMonto * 100) / 100,
+      mesEmitidasCount,
+      mesEmitidasMonto: Math.round(mesEmitidasMonto * 100) / 100,
+      mesPagadasCount,
+      mesPagadasMonto: Math.round(mesPagadasMonto * 100) / 100,
+      mesPendientesCount,
+      mesPendientesMonto: Math.round(mesPendientesMonto * 100) / 100,
+      claimsCount: claimsResult
+        ? claims.length
+        : cachedData?.summary?.claimsCount || 0,
+    };
+    const summary = isCoreRequest
+      ? computedSummary
+      : {
+          ...(cachedData?.summary || computedSummary),
+          ...(claimsResult ? { claimsCount: claims.length } : {}),
+        };
+    const completedSections = section === 'all'
+      ? ['core', 'anexos', 'servicios', 'pagos', 'equipos']
+      : [section];
+    const completedAt = Date.now();
+    const loadedAt = {
+      ...(sanCache.get(cacheKey)?.loadedAt || {}),
+      ...Object.fromEntries(completedSections.map((loadedSection) => [loadedSection, completedAt])),
+    };
+    const loadedSections = new Set(
+      Object.entries(loadedAt)
+        .filter(([, loadedTimestamp]) => completedAt - loadedTimestamp < SAN_CACHE_TTL_MS)
+        .map(([loadedSection]) => loadedSection),
+    );
     const result = {
+      ...cachedData,
       clientCode: cliente,
-      clientName: clientInfo?.CardName || cliente,
+      clientName: clientInfo?.CardName || cachedData?.clientName || cliente,
       country: pais,
       clientInfo,
       anexosData,
@@ -291,36 +384,23 @@ export default async function handler(req: any, res: any) {
       claims,
       payments,
       equipment,
-      endpointWarnings,
-      summary: {
-        totalEmitidasCount,
-        totalEmitidasMonto: Math.round(totalEmitidasMonto * 100) / 100,
-        pagadasCount,
-        pagadasMonto: Math.round(pagadasMonto * 100) / 100,
-        pendientesCount,
-        pendientesMonto: Math.round(pendientesMonto * 100) / 100,
-        mesEmitidasCount,
-        mesEmitidasMonto: Math.round(mesEmitidasMonto * 100) / 100,
-        mesPagadasCount,
-        mesPagadasMonto: Math.round(mesPagadasMonto * 100) / 100,
-        mesPendientesCount,
-        mesPendientesMonto: Math.round(mesPendientesMonto * 100) / 100,
-        claimsCount: claims.length,
-      },
+      endpointWarnings: [...new Set([...(cachedData?.endpointWarnings || []), ...endpointWarnings])],
+      loadedSections: [...loadedSections],
+      summary,
     };
 
-    sanCache.set(cacheKey, { timestamp: Date.now(), data: result });
+    sanCache.set(cacheKey, { timestamp: completedAt, data: result, loadedAt });
     return result;
   })();
 
-  inFlightRequests.set(cacheKey, fetchPromise);
+  inFlightRequests.set(inFlightKey, fetchPromise);
 
   try {
     const data = await fetchPromise;
-    if (inFlightRequests.get(cacheKey) === fetchPromise) inFlightRequests.delete(cacheKey);
+    if (inFlightRequests.get(inFlightKey) === fetchPromise) inFlightRequests.delete(inFlightKey);
     return res.status(200).json({ success: true, data });
   } catch (error: any) {
-    if (inFlightRequests.get(cacheKey) === fetchPromise) inFlightRequests.delete(cacheKey);
+    if (inFlightRequests.get(inFlightKey) === fetchPromise) inFlightRequests.delete(inFlightKey);
     return res.status(502).json({ success: false, error: error.message || 'Error al conectar con SAN.' });
   }
 }

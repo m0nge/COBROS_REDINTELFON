@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Agent, AuthUser, Client, DynamicField, RealClient360Data, SanInvoice } from '../types';
 import { supabase } from '../supabaseClient';
 import { authenticatedApiFetch } from '../services/authService';
@@ -265,6 +265,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [san360, setSan360] = useState<RealClient360Data | null>(null);
   const [isLoading360, setIsLoading360] = useState<boolean>(true);
   const [fetchError360, setFetchError360] = useState<string | null>(null);
+  const [loadingSanSections, setLoadingSanSections] = useState<Set<string>>(() => new Set());
+  const [sanSectionErrors, setSanSectionErrors] = useState<Record<string, string>>({});
 
   // Invoices modal filter (opened when clicking on the top cajitas or 'ver todas')
   const [invoiceModalFilter, setInvoiceModalFilter] = useState<'pendientes' | 'mes' | 'pagadas' | 'todas' | null>(null);
@@ -276,7 +278,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [reclamosSlaPaisTotal, setReclamosSlaPaisTotal] = useState<number | null>(null);
   const [reclamosSlaLinkDiagnostics, setReclamosSlaLinkDiagnostics] =
     useState<ReclamosSlaLinkDiagnostics | null>(null);
-  const [isLoadingReclamosSla, setIsLoadingReclamosSla] = useState<boolean>(true);
+  const [isLoadingReclamosSla, setIsLoadingReclamosSla] = useState<boolean>(false);
+  const [reclamosSlaLoaded, setReclamosSlaLoaded] = useState(false);
   const [reclamosSlaError, setReclamosSlaError] = useState<string | null>(null);
   const reclamosRequestId = useRef(0);
   const pendingSubmissionId = useRef<{ signature: string; id: string } | null>(null);
@@ -338,6 +341,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       }
       if (reclamosRequestId.current !== requestId) return;
       setReclamosSla(Array.isArray(payload.reclamos) ? payload.reclamos : []);
+      setReclamosSlaLoaded(true);
       setReclamosSlaPaisTotal(
         typeof payload.totalCasosPais === 'number' ? payload.totalCasosPais : null
       );
@@ -363,6 +367,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   }, [client.code, client.country, client.name]);
 
   useEffect(() => {
+    if (sectionATab !== 'reclamos' || reclamosSlaLoaded) return;
     setReclamosSla([]);
     setReclamosSlaPaisTotal(null);
     setReclamosSlaLinkDiagnostics(null);
@@ -370,7 +375,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     return () => {
       reclamosRequestId.current += 1;
     };
-  }, [loadReclamosSla]);
+  }, [loadReclamosSla, sectionATab, reclamosSlaLoaded]);
 
   // Form fields
   const initialTipificationCode = String(existingValues.sanTipificationCode || '');
@@ -438,11 +443,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [dynamicValues, setDynamicValues] = useState<Record<string, any>>(existingValues);
   const managementAgentId = activeAgent?.id || currentUser.id;
   const managementAgentName = activeAgent?.name || currentUser.name;
-  const currentMonthLabel = new Intl.DateTimeFormat('es-SV', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'America/El_Salvador',
-  }).format(new Date());
   const todayKey = getElSalvadorDateKey();
   const todayParts = getElSalvadorDateParts();
   const currentMonthStart = `${todayParts.year}-${String(todayParts.month).padStart(2, '0')}-01`;
@@ -488,14 +488,17 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [pbxTranscriptLoading, setPbxTranscriptLoading] = useState(false);
   const [pbxTranscriptError, setPbxTranscriptError] = useState('');
   const [pbxTranscriptRefreshKey, setPbxTranscriptRefreshKey] = useState(0);
-  const selectedPbxCall = pbxCalls.find((call) => call.callId === selectedPbxCallId) || null;
-  const recommendedPbxCallId = [...pbxCalls].sort((left, right) => {
+  const selectedPbxCall = useMemo(
+    () => pbxCalls.find((call) => call.callId === selectedPbxCallId) || null,
+    [pbxCalls, selectedPbxCallId],
+  );
+  const recommendedPbxCallId = useMemo(() => [...pbxCalls].sort((left, right) => {
     const leftAnswered = /CONTESTAD|ANSWERED/i.test(left.state || '');
     const rightAnswered = /CONTESTAD|ANSWERED/i.test(right.state || '');
     if (leftAnswered !== rightAnswered) return leftAnswered ? -1 : 1;
     if (left.durationSeconds !== right.durationSeconds) return right.durationSeconds - left.durationSeconds;
     return right.dateTime.localeCompare(left.dateTime);
-  })[0]?.callId || '';
+  })[0]?.callId || '', [pbxCalls]);
   const currentPbxTranscriptReview = selectedPbxCall?.callId === pbxTranscriptCallId
     ? pbxTranscriptReview
     : null;
@@ -793,9 +796,14 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     let isMounted = true;
     setIsLoading360(true);
     setFetchError360(null);
+    setSan360(null);
+    setSectionATab('facturas');
+    setLoadingSanSections(new Set());
+    setSanSectionErrors({});
+    setReclamosSlaLoaded(false);
 
     const countryParam = client.country || 'SV';
-    authenticatedApiFetch(`/api/cliente360?cliente=${encodeURIComponent(client.code)}&pais=${countryParam}`)
+    authenticatedApiFetch(`/api/cliente360?cliente=${encodeURIComponent(client.code)}&pais=${countryParam}&section=core`)
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
@@ -926,6 +934,60 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       isMounted = false;
     };
   }, [client.code, client.country]);
+
+  const loadSanSection = useCallback(async (section: 'anexos' | 'pagos' | 'equipos') => {
+    if (san360?.loadedSections?.includes(section) || loadingSanSections.has(section)) return;
+    setLoadingSanSections((current) => new Set(current).add(section));
+    setSanSectionErrors((current) => {
+      const next = { ...current };
+      delete next[section];
+      return next;
+    });
+    const params = new URLSearchParams({
+      cliente: client.code,
+      pais: client.country || 'SV',
+      section,
+    });
+    try {
+      const response = await authenticatedApiFetch(`/api/cliente360?${params.toString()}`);
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.success !== true || !payload.data) {
+        throw new Error(payload.error || 'No se pudo cargar esta sección desde SAN.');
+      }
+      setSan360((current) => {
+        if (!current || current.clientCode !== client.code || current.country !== client.country) return current;
+        return {
+          ...current,
+          ...payload.data,
+          summary: { ...current.summary, ...payload.data.summary },
+          loadedSections: [...new Set([...(current.loadedSections || []), ...(payload.data.loadedSections || [])])],
+        };
+      });
+    } catch (error) {
+      setSanSectionErrors((current) => ({
+        ...current,
+        [section]: error instanceof Error ? error.message : 'No se pudo cargar esta sección desde SAN.',
+      }));
+    } finally {
+      setLoadingSanSections((current) => {
+        const next = new Set(current);
+        next.delete(section);
+        return next;
+      });
+    }
+  }, [client.code, client.country, san360?.loadedSections, loadingSanSections]);
+
+  useEffect(() => {
+    if (
+      (sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos')
+      && san360
+      && !san360.loadedSections?.includes(sectionATab)
+      && !sanSectionErrors[sectionATab]
+      && !loadingSanSections.has(sectionATab)
+    ) {
+      void loadSanSection(sectionATab);
+    }
+  }, [sectionATab, san360, loadingSanSections, sanSectionErrors, loadSanSection]);
 
   const currentSelectedScript =
     scripts.find((s) => s.id === selectedScriptId) || scripts[0] || INITIAL_MESSAGE_SCRIPTS[0];
@@ -1871,73 +1933,92 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const claims = reclamosSla;
   const payments = san360?.payments || [];
   const equipment = san360?.equipment || [];
+  const isSanSectionLoaded = (section: string) => san360?.loadedSections?.includes(section) === true;
+  const activeSanSectionIsReady = !['anexos', 'pagos', 'equipos'].includes(sectionATab)
+    || isSanSectionLoaded(sectionATab);
   const invoiceDataVerified =
     san360?.invoiceDataAvailable === true && san360?.invoiceBalancesComplete === true;
   const canRecordPaid = !hidePaymentOptions;
 
-  const rawPendientes = rawInvoices.filter((invoice) => {
-    const outstanding = getSanInvoiceOutstanding(invoice);
-    return (isPendingSanInvoice(invoice.estado) || isPartialSanInvoice(invoice.estado)) &&
-      outstanding !== null && outstanding > 0.01;
-  });
-  const rawPagadas = rawInvoices.filter((invoice) => isPaidSanInvoice(invoice.estado));
-
-  const rawPendientesCount = rawPendientes.length;
-  const rawPendientesMonto = rawPendientes.reduce((total, invoice) => total + (getSanInvoiceOutstanding(invoice) || 0), 0);
-  const rawPagadasCount = rawPagadas.length;
-  const rawPagadasMonto = rawPagadas.reduce((a, b) => a + (parseFloat(b.valordoc) || 0), 0);
-  const rawTotalMonto = rawInvoices
-    .filter((invoice) => !isVoidedSanInvoice(invoice.estado))
-    .reduce((a, b) => a + (parseFloat(b.valordoc) || 0), 0);
-
   const fallbackDebt = client.totalDebt || 0;
-  const currentMonthInvoices = rawInvoices.filter(
-    (invoice) =>
-      !isVoidedSanInvoice(invoice.estado) &&
-      (
-        (invoice.fechaEmision || '').startsWith(currentMonthKey) ||
-        (invoice.fechavence || '').startsWith(currentMonthKey)
-      )
-  );
-  const currentMonthPendingInvoices = currentMonthInvoices.filter((invoice) => {
-    const outstanding = getSanInvoiceOutstanding(invoice);
-    return outstanding !== null && outstanding > 0.01;
-  });
-  const currentMonthPendingAmount = invoiceDataVerified
-    ? Number(san360?.summary?.mesPendientesMonto) || 0
-    : currentMonthPendingInvoices.reduce((total, invoice) => total + (getSanInvoiceOutstanding(invoice) || 0), 0);
-  const currentMonthPendingCount = invoiceDataVerified
-    ? Number(san360?.summary?.mesPendientesCount) || 0
-    : currentMonthPendingInvoices.length;
-  const currentMonthIssuedAmount = invoiceDataVerified
-    ? Number(san360?.summary?.mesEmitidasMonto) || 0
-    : currentMonthInvoices.reduce((total, invoice) => total + (parseSanAmount(invoice.valordoc) || 0), 0);
-  const currentMonthIssuedCount = invoiceDataVerified
-    ? Number(san360?.summary?.mesEmitidasCount) || 0
-    : currentMonthInvoices.length;
-
-  const summary = san360?.summary || {
-    totalEmitidasCount: rawInvoices.length,
-    totalEmitidasMonto: rawTotalMonto,
-    pagadasCount: rawPagadasCount,
-    pagadasMonto: rawPagadasMonto,
-    pendientesCount: rawPendientesCount,
-    pendientesMonto: rawPendientesMonto,
-    mesEmitidasCount: currentMonthIssuedCount,
-    mesEmitidasMonto: currentMonthIssuedAmount,
-    mesPagadasCount: 0,
-    mesPagadasMonto: 0,
-    mesPendientesCount: currentMonthPendingCount,
-    mesPendientesMonto: currentMonthPendingAmount,
-    claimsCount: claims.length,
-  };
+  const invoiceMetrics = useMemo(() => {
+    const rawPendientes = rawInvoices.filter((invoice) => {
+      const outstanding = getSanInvoiceOutstanding(invoice);
+      return (isPendingSanInvoice(invoice.estado) || isPartialSanInvoice(invoice.estado)) &&
+        outstanding !== null && outstanding > 0.01;
+    });
+    const rawPagadas = rawInvoices.filter((invoice) => isPaidSanInvoice(invoice.estado));
+    const currentMonthInvoices = rawInvoices.filter(
+      (invoice) =>
+        !isVoidedSanInvoice(invoice.estado) &&
+        (
+          (invoice.fechaEmision || '').startsWith(currentMonthKey) ||
+          (invoice.fechavence || '').startsWith(currentMonthKey)
+        )
+    );
+    const currentMonthPendingInvoices = currentMonthInvoices.filter((invoice) => {
+      const outstanding = getSanInvoiceOutstanding(invoice);
+      return outstanding !== null && outstanding > 0.01;
+    });
+    const rawTotalMonto = rawInvoices
+      .filter((invoice) => !isVoidedSanInvoice(invoice.estado))
+      .reduce((total, invoice) => total + (parseFloat(invoice.valordoc) || 0), 0);
+    const currentMonthPendingAmount = invoiceDataVerified
+      ? Number(san360?.summary?.mesPendientesMonto) || 0
+      : currentMonthPendingInvoices.reduce((total, invoice) => total + (getSanInvoiceOutstanding(invoice) || 0), 0);
+    const currentMonthPendingCount = invoiceDataVerified
+      ? Number(san360?.summary?.mesPendientesCount) || 0
+      : currentMonthPendingInvoices.length;
+    const currentMonthIssuedAmount = invoiceDataVerified
+      ? Number(san360?.summary?.mesEmitidasMonto) || 0
+      : currentMonthInvoices.reduce((total, invoice) => total + (parseSanAmount(invoice.valordoc) || 0), 0);
+    const currentMonthIssuedCount = invoiceDataVerified
+      ? Number(san360?.summary?.mesEmitidasCount) || 0
+      : currentMonthInvoices.length;
+    const currentMonthLabel = new Intl.DateTimeFormat('es-SV', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'America/El_Salvador',
+    }).format(new Date());
+    const summary = san360?.summary || {
+      totalEmitidasCount: rawInvoices.length,
+      totalEmitidasMonto: rawTotalMonto,
+      pagadasCount: rawPagadas.length,
+      pagadasMonto: rawPagadas.reduce((total, invoice) => total + (parseFloat(invoice.valordoc) || 0), 0),
+      pendientesCount: rawPendientes.length,
+      pendientesMonto: rawPendientes.reduce((total, invoice) => total + (getSanInvoiceOutstanding(invoice) || 0), 0),
+      mesEmitidasCount: currentMonthIssuedCount,
+      mesEmitidasMonto: currentMonthIssuedAmount,
+      mesPagadasCount: 0,
+      mesPagadasMonto: 0,
+      mesPendientesCount: currentMonthPendingCount,
+      mesPendientesMonto: currentMonthPendingAmount,
+      claimsCount: claims.length,
+    };
+    return {
+      currentMonthPendingAmount,
+      currentMonthPendingCount,
+      currentMonthIssuedAmount,
+      currentMonthIssuedCount,
+      currentMonthLabel,
+      summary,
+    };
+  }, [rawInvoices, currentMonthKey, invoiceDataVerified, san360?.summary, claims.length, client.country]);
+  const {
+    currentMonthPendingAmount,
+    currentMonthPendingCount,
+    currentMonthIssuedAmount,
+    currentMonthIssuedCount,
+    currentMonthLabel,
+    summary,
+  } = invoiceMetrics;
   const displayedDebt = invoiceDataVerified
     ? Number(summary.pendientesMonto) || 0
     : fallbackDebt > 0 ? fallbackDebt : null;
   const displayedPendingCount = invoiceDataVerified ? Number(summary.pendientesCount) || 0 : null;
 
   // Sort invoices with outstanding balances first, including partial payments.
-  const sortedInvoices = [...rawInvoices].sort((a, b) => {
+  const sortedInvoices = useMemo(() => [...rawInvoices].sort((a, b) => {
     const aOutstanding = getSanInvoiceOutstanding(a);
     const bOutstanding = getSanInvoiceOutstanding(b);
     const aPend = aOutstanding === null || aOutstanding > 0.01;
@@ -1945,10 +2026,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     if (aPend && !bPend) return -1;
     if (!aPend && bPend) return 1;
     return (b.fechaEmision || '').localeCompare(a.fechaEmision || '');
-  });
+  }), [rawInvoices]);
 
   // Filtered invoices for inline tab preview
-  const displayInvoices = (sortedInvoices || []).filter((inv) => {
+  const displayInvoices = useMemo(() => (sortedInvoices || []).filter((inv) => {
     if (!inv) return false;
     if (!invoiceSearch.trim()) return true;
     const term = (invoiceSearch || '').toLowerCase();
@@ -1958,10 +2039,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       String(inv.num_control || '').toLowerCase().includes(term) ||
       String(inv.tipodoc || '').toLowerCase().includes(term)
     );
-  });
+  }), [sortedInvoices, invoiceSearch]);
 
   // Filtered claims for inline tab preview
-  const filteredClaims = (claims || []).filter((clm) => {
+  const filteredClaims = useMemo(() => (claims || []).filter((clm) => {
     if (!clm) return false;
     const closed = isClosedClaim(clm.estado);
     if (claimsFilter === 'FINALIZADOS' && !closed) return false;
@@ -1985,11 +2066,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       return searchText.includes(term);
     }
     return true;
-  });
+  }), [claims, claimsFilter, claimsSearch]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto bg-slate-950/85 backdrop-blur-md">
-      <div className="relative w-full max-w-7xl rounded-2xl glass-panel border border-slate-700/80 shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-y-auto bg-slate-950/95">
+      <div className="relative w-full max-w-7xl rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col">
         {/* Header Modal */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-900/80 shrink-0">
           <div className="flex items-center gap-3">
@@ -2242,7 +2323,13 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     }`}
                   >
                     <Radio className="w-3.5 h-3.5" />
-                    <span>Líneas & Anexos ({anexosData?.anexos?.length || clientInfo?.['TOTAL ANEXOS'] || 0})</span>
+                    <span>
+                      Líneas & Anexos ({
+                        isSanSectionLoaded('anexos')
+                          ? anexosData?.anexos?.length || 0
+                          : clientInfo?.['TOTAL ANEXOS'] || '…'
+                      })
+                    </span>
                   </button>
 
                   <button
@@ -2255,7 +2342,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     }`}
                   >
                     <AlertCircle className="w-3.5 h-3.5" />
-                    <span>Reclamos ({claims.length})</span>
+                    <span>Reclamos ({reclamosSlaLoaded ? claims.length : '…'})</span>
                   </button>
 
                   <button
@@ -2268,7 +2355,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     }`}
                   >
                     <CreditCard className="w-3.5 h-3.5" />
-                    <span>Pagos ({payments.length})</span>
+                    <span>Pagos ({isSanSectionLoaded('pagos') ? payments.length : '…'})</span>
                   </button>
 
                   <button
@@ -2281,9 +2368,37 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                     }`}
                   >
                     <Smartphone className="w-3.5 h-3.5" />
-                    <span>Equipos ({equipment.length})</span>
+                    <span>Equipos ({isSanSectionLoaded('equipos') ? equipment.length : '…'})</span>
                   </button>
                 </div>
+
+                {!activeSanSectionIsReady && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-5 text-center text-xs text-slate-300" role="status">
+                    {loadingSanSections.has(sectionATab) ? (
+                      <span className="inline-flex items-center gap-2">
+                        <RefreshCw className="h-4 w-4 animate-spin text-blue-400" />
+                        Consultando esta sección en SAN…
+                      </span>
+                    ) : sanSectionErrors[sectionATab] ? (
+                      <div className="space-y-2">
+                        <p className="text-amber-300">{sanSectionErrors[sectionATab]}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos') {
+                              void loadSanSection(sectionATab);
+                            }
+                          }}
+                          className="rounded-lg border border-blue-700 bg-blue-950/70 px-3 py-1.5 text-blue-200 hover:bg-blue-900"
+                        >
+                          Reintentar
+                        </button>
+                      </div>
+                    ) : (
+                      <span>Preparando consulta de SAN…</span>
+                    )}
+                  </div>
+                )}
 
                 {/* ========================================================================= */}
                 {/* TAB CONTENT 1: FACTURAS REALES DTE */}
@@ -2675,7 +2790,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                 {/* ========================================================================= */}
                 {/* TAB CONTENT 3: LÍNEAS Y ANEXOS */}
                 {/* ========================================================================= */}
-                {sectionATab === 'anexos' && (
+                {sectionATab === 'anexos' && activeSanSectionIsReady && (
                   <div className="space-y-3 animate-fade-in text-xs">
                     {/* Resumen Anexos */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2935,7 +3050,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                 {/* ========================================================================= */}
                 {/* TAB CONTENT 4: HISTORIAL DE PAGOS */}
                 {/* ========================================================================= */}
-                {sectionATab === 'pagos' && (
+                {sectionATab === 'pagos' && activeSanSectionIsReady && (
                   <div className="space-y-2.5 animate-fade-in text-xs">
                     <div className="rounded-xl border border-slate-800 bg-slate-900/80 overflow-hidden">
                       <div className="p-2.5 bg-slate-950/60 border-b border-slate-800 text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center justify-between">
@@ -2979,7 +3094,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                 {/* ========================================================================= */}
                 {/* TAB CONTENT 5: EQUIPOS Y SIMS */}
                 {/* ========================================================================= */}
-                {sectionATab === 'equipos' && (
+                {sectionATab === 'equipos' && activeSanSectionIsReady && (
                   <div className="space-y-2.5 animate-fade-in text-xs">
                     <div className="rounded-xl border border-slate-800 bg-slate-900/80 overflow-hidden">
                       <div className="p-2.5 bg-slate-950/60 border-b border-slate-800 text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center justify-between">
@@ -4157,7 +4272,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       {/* DIÁLOGO DEL CALIFICADOR: GESTIÓN INVÁLIDA */}
       {/* ========================================================================= */}
       {showAIReviewDialog && aiEvaluation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/95 animate-fade-in">
           <div className="w-full max-w-xl rounded-2xl glass-panel border border-amber-500/50 p-6 space-y-4 shadow-2xl shadow-amber-950/50 relative">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">

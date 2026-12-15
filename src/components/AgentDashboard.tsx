@@ -97,6 +97,19 @@ import {
 
 type ManagementMetricTone = 'blue' | 'emerald' | 'amber' | 'violet' | 'cyan';
 
+const auditDateFormatter = new Intl.DateTimeFormat('es-SV', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'America/El_Salvador',
+});
+const auditTimeFormatter = new Intl.DateTimeFormat('es-SV', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  timeZone: 'America/El_Salvador',
+});
+
 const managementMetricToneClasses: Record<ManagementMetricTone, string> = {
   blue: 'border-blue-500/30 bg-blue-500/5 text-blue-300',
   emerald: 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300',
@@ -610,76 +623,96 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     ),
     [previousMonthPaidCodes, clients, currentCountry],
   );
+  const effectiveMonthlyResolvedCodeSet = useMemo(
+    () => new Set(effectiveMonthlyResolvedCodes),
+    [effectiveMonthlyResolvedCodes],
+  );
 
   // Filter clients assigned to this agent and matching active filters (only active clients)
-  const assignedCodeSet = new Set(monthlyAssignedClientCodes);
-  const agentClients = clients
-    .filter((c) => {
-      if (c.country !== currentCountry) return false;
-      // Exclude inactive clients strictly as requested: "solo los activos deben salir en este sistema"
-      const s = String(c.estatus || c.status || '').toUpperCase();
-      if (s.includes('INACT') || s.includes('BAJA') || s.includes('CANCEL') || s.includes('SUSPEND') || s === 'NO ACTIVO') {
-        return false;
-      }
-      // If client has assignedAgentId, it must belong to this agent
-      return monthlyStateLoaded
-        ? assignedCodeSet.has(c.code.trim().toUpperCase())
-        : isClientAssignedToAgent(c, agent.id);
-    })
-    .map((client) => {
-      const verifiedDaysArrears = selectedMonthKey >= currentMonthKey
-        ? monthlyAgendaMoraByCode[client.code.trim().toUpperCase()]
-        : undefined;
-      const currentClient = Number.isFinite(verifiedDaysArrears)
-        ? {
-            ...client,
-            daysArrears: Number(verifiedDaysArrears),
-            moraRange: calculateMoraRange(Number(verifiedDaysArrears)),
-          }
-        : client;
-      if (!monthlyStateLoaded) return currentClient;
-      const isResolvedForMonth = effectiveMonthlyResolvedCodes.includes(client.code);
-      if (isResolvedForMonth) return { ...currentClient, state: 'Resuelto' as ManagementState };
-      return currentClient.state === 'Resuelto'
-        ? { ...currentClient, state: 'Pendiente' as ManagementState }
-        : currentClient;
-    })
-    .sort((a, b) =>
-      b.daysArrears - a.daysArrears
-      || a.code.trim().toUpperCase().localeCompare(b.code.trim().toUpperCase())
-    );
+  const assignedCodeSet = useMemo(
+    () => new Set(monthlyAssignedClientCodes),
+    [monthlyAssignedClientCodes],
+  );
+  const agentClients = useMemo(() => clients
+      .filter((c) => {
+        if (c.country !== currentCountry) return false;
+        const s = String(c.estatus || c.status || '').toUpperCase();
+        if (s.includes('INACT') || s.includes('BAJA') || s.includes('CANCEL') || s.includes('SUSPEND') || s === 'NO ACTIVO') {
+          return false;
+        }
+        return monthlyStateLoaded
+          ? assignedCodeSet.has(c.code.trim().toUpperCase())
+          : isClientAssignedToAgent(c, agent.id);
+      })
+      .map((client) => {
+        const verifiedDaysArrears = selectedMonthKey >= currentMonthKey
+          ? monthlyAgendaMoraByCode[client.code.trim().toUpperCase()]
+          : undefined;
+        const currentClient = Number.isFinite(verifiedDaysArrears)
+          ? {
+              ...client,
+              daysArrears: Number(verifiedDaysArrears),
+              moraRange: calculateMoraRange(Number(verifiedDaysArrears)),
+            }
+          : client;
+        if (!monthlyStateLoaded) return currentClient;
+        if (effectiveMonthlyResolvedCodeSet.has(client.code)) {
+          return { ...currentClient, state: 'Resuelto' as ManagementState };
+        }
+        return currentClient.state === 'Resuelto'
+          ? { ...currentClient, state: 'Pendiente' as ManagementState }
+          : currentClient;
+      })
+      .sort((a, b) =>
+        b.daysArrears - a.daysArrears
+        || a.code.trim().toUpperCase().localeCompare(b.code.trim().toUpperCase())
+      ),
+    [
+      clients,
+      currentCountry,
+      monthlyStateLoaded,
+      assignedCodeSet,
+      agent.id,
+      selectedMonthKey,
+      currentMonthKey,
+      monthlyAgendaMoraByCode,
+      effectiveMonthlyResolvedCodeSet,
+    ],
+  );
 
-  const authoritativeAgentClients = monthlyStateLoaded
-    ? agentClients
-    : [];
+  const authoritativeAgentClients = useMemo(
+    () => monthlyStateLoaded ? agentClients : [],
+    [monthlyStateLoaded, agentClients],
+  );
   const totalAssigned = authoritativeAgentClients.length;
   const resolvedPortfolioClients = authoritativeAgentClients
     .filter((client) => client.state === 'Resuelto').length;
   const portfolioEffectiveness = totalAssigned > 0
     ? Number(((resolvedPortfolioClients / totalAssigned) * 100).toFixed(1))
     : 0;
-  const sharedAgentAuditRecords = buildSharedAgentAuditRecords(authoritativeAgentClients, agent);
-  const serverManagedAuditRecords: GestionAuditRecord[] = monthlyManagedSummaries.flatMap((summary) => {
-    const client = authoritativeAgentClients.find((candidate) => candidate.code === summary.clientCode);
-    if (sharedAgentAuditRecords.some((record) => record.id === `shared-${summary.id}-${agent.id}`)) return [];
+  const authoritativeClientByCode = useMemo(
+    () => new Map(authoritativeAgentClients.map((client) => [client.code, client])),
+    [authoritativeAgentClients],
+  );
+  const sharedAgentAuditRecords = useMemo(
+    () => buildSharedAgentAuditRecords(authoritativeAgentClients, agent),
+    [authoritativeAgentClients, agent.id, agent.country],
+  );
+  const sharedAgentAuditIds = useMemo(
+    () => new Set(sharedAgentAuditRecords.map((record) => record.id)),
+    [sharedAgentAuditRecords],
+  );
+  const serverManagedAuditRecords: GestionAuditRecord[] = useMemo(() => monthlyManagedSummaries.flatMap((summary) => {
+    const client = authoritativeClientByCode.get(summary.clientCode);
+    if (sharedAgentAuditIds.has(`shared-${summary.id}-${agent.id}`)) return [];
     const createdAt = new Date(summary.createdAt);
     if (Number.isNaN(createdAt.getTime())) return [];
     return [{
       id: summary.id,
       timestamp: summary.createdAt,
-      date: new Intl.DateTimeFormat('es-SV', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        timeZone: 'America/El_Salvador',
-      }).format(createdAt),
+      date: auditDateFormatter.format(createdAt),
       scheduledForDate: summary.scheduledForDate,
-      time: summary.time || new Intl.DateTimeFormat('es-SV', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        timeZone: 'America/El_Salvador',
-      }).format(createdAt),
+      time: summary.time || auditTimeFormatter.format(createdAt),
       agentId: agent.id,
       agentName: agent.name,
       clientCode: summary.clientCode,
@@ -708,15 +741,25 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       },
       status: summary.status as ManagementState,
     }];
-  });
-  const agentAuditRecords = [...sharedAgentAuditRecords, ...serverManagedAuditRecords];
+  }), [
+    monthlyManagedSummaries,
+    authoritativeClientByCode,
+    sharedAgentAuditIds,
+    agent.id,
+    agent.name,
+    selectedMonthKey,
+  ]);
+  const agentAuditRecords = useMemo(
+    () => [...sharedAgentAuditRecords, ...serverManagedAuditRecords],
+    [sharedAgentAuditRecords, serverManagedAuditRecords],
+  );
   const generalManagementBlockReasonByCode = useMemo(() => {
     return new Map(generalPortfolioManagementBlocks.map((block) => [
       block.clientCode.trim().toUpperCase(),
       block.reason,
     ]));
   }, [generalPortfolioManagementBlocks]);
-  const agendaManagementRecords = agentAuditRecords.flatMap((record) => {
+  const agendaManagementRecords = useMemo(() => agentAuditRecords.flatMap((record) => {
     const periodMonth = String(record.dynamicValues?.periodMonth || '').slice(0, 7);
     const dynamicScheduledDate = String(record.dynamicValues?.scheduledForDate || '').slice(0, 10);
     const recordScheduledDate = String(record.scheduledForDate || '').slice(0, 10);
@@ -748,18 +791,21 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     timestamp: record.timestamp,
     countable: isCountableManagement(record),
     }];
-  });
-  const latestManagementByClient = new Map<string, GestionAuditRecord>();
-  serverManagedAuditRecords.forEach((record) => {
-    if (!isCountableManagement(record)) return;
-    const scheduledDate = getManagementScheduledDateKey(record);
-    if (!scheduledDate || scheduledDate.slice(0, 7) !== selectedMonthKey) return;
-    const key = `${record.country}:${record.clientCode.trim().toUpperCase()}`;
-    const existing = latestManagementByClient.get(key);
-    const recordTimestamp = Date.parse(record.timestamp || '') || 0;
-    const existingTimestamp = Date.parse(existing?.timestamp || '') || 0;
-    if (!existing || recordTimestamp >= existingTimestamp) latestManagementByClient.set(key, record);
-  });
+  }), [agentAuditRecords, selectedMonthKey]);
+  const latestManagementByClient = useMemo(() => {
+    const latest = new Map<string, GestionAuditRecord>();
+    serverManagedAuditRecords.forEach((record) => {
+      if (!isCountableManagement(record)) return;
+      const scheduledDate = getManagementScheduledDateKey(record);
+      if (!scheduledDate || scheduledDate.slice(0, 7) !== selectedMonthKey) return;
+      const key = `${record.country}:${record.clientCode.trim().toUpperCase()}`;
+      const existing = latest.get(key);
+      const recordTimestamp = Date.parse(record.timestamp || '') || 0;
+      const existingTimestamp = Date.parse(existing?.timestamp || '') || 0;
+      if (!existing || recordTimestamp >= existingTimestamp) latest.set(key, record);
+    });
+    return latest;
+  }, [serverManagedAuditRecords, selectedMonthKey]);
   const removedFromListsCodes = useMemo(() => {
     const codes = new Set<string>();
     generalPortfolioManagementBlocks.forEach((block) => {
@@ -1816,6 +1862,27 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     ),
     [agentAuditRecords, selectedDayKey, effectiveAgendaLookup],
   );
+  const selectedDayCompletionByClient = useMemo(() => {
+    const byClient = new Map<string, GestionAuditRecord[]>();
+    selectedDayCompletionRecords.forEach((record) => {
+      const records = byClient.get(record.clientCode) || [];
+      records.push(record);
+      byClient.set(record.clientCode, records);
+    });
+    return byClient;
+  }, [selectedDayCompletionRecords]);
+  const plannedDateByClient = useMemo(() => {
+    const firstDate = new Map<string, string>();
+    const upcomingDate = new Map<string, string>();
+    daysDistribution.forEach((day) => {
+      day.slots.forEach((slot) => {
+        const key = `${slot.client.country}:${slot.client.code.trim().toUpperCase()}`;
+        if (!firstDate.has(key)) firstDate.set(key, day.dateKey);
+        if (day.dateKey >= todayKey && !upcomingDate.has(key)) upcomingDate.set(key, day.dateKey);
+      });
+    });
+    return { firstDate, upcomingDate };
+  }, [daysDistribution, todayKey]);
   const weeklyBreakdownStats = weekDateKeys.map((dateKey, index) => {
     const day = daysDistribution.find((entry) => entry.dateKey === dateKey);
     return {
@@ -1912,6 +1979,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       selectedDayKey,
       todayKey,
     ],
+  );
+  const selectedDayClientKeys = useMemo(
+    () => new Set(frozenPlanSlots.map((slot) =>
+      `${slot.client.country}:${slot.client.code.trim().toUpperCase()}`
+    )),
+    [frozenPlanSlots],
   );
   const liveDisplayedDaySlots = useMemo(
     () => buildDailyAgendaDisplaySlots(
@@ -2024,7 +2097,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       `${slot.client.country}:${slot.client.code.trim().toUpperCase()}:${selectedDayKey}`,
     );
     if (managementForDay) return managementForDay;
-    const clientRecords = selectedDayCompletionRecords.filter((record) => record.clientCode === slot.client.code);
+    const clientRecords = selectedDayCompletionByClient.get(slot.client.code) || [];
     return clientRecords.find((record) =>
       record.callRoundLabel && slot.callRoundLabel && record.callRoundLabel === slot.callRoundLabel
     ) || clientRecords[0];
@@ -2032,25 +2105,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
 
   const getClientGestionDate = (client: Client) => {
     const normalizedCode = client.code.trim().toUpperCase();
-    const belongsToSelectedAgendaDay = frozenPlanSlots.some(
-      (slot) => slot.client.code.trim().toUpperCase() === normalizedCode && slot.client.country === client.country,
-    );
-    if (activeTab === 'lista-gestion' && belongsToSelectedAgendaDay) return selectedDayKey;
+    const clientKey = `${client.country}:${normalizedCode}`;
+    if (activeTab === 'lista-gestion' && selectedDayClientKeys.has(clientKey)) return selectedDayKey;
 
-    const upcomingPlannedDay = daysDistribution.find((day) =>
-      day.dateKey >= todayKey
-      && day.slots.some(
-        (slot) => slot.client.code.trim().toUpperCase() === normalizedCode && slot.client.country === client.country,
-      )
-    );
-    if (upcomingPlannedDay) return upcomingPlannedDay.dateKey;
-
-    const plannedDay = daysDistribution.find((day) =>
-      day.slots.some(
-        (slot) => slot.client.code.trim().toUpperCase() === normalizedCode && slot.client.country === client.country,
-      )
-    );
-    return plannedDay?.dateKey
+    return plannedDateByClient.upcomingDate.get(clientKey)
+      || plannedDateByClient.firstDate.get(clientKey)
       || (client.scheduledDate?.startsWith(selectedMonthKey) ? client.scheduledDate : todayKey);
   };
 
@@ -2060,13 +2119,16 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     )
   );
 
-  const managementAttemptsByCode = new Map<string, number>();
-  new Map(agentAuditRecords
-    .filter((record) => record.aiVerdict !== 'Inválida' && !record.agentName?.includes('compañera'))
-    .map((record) => [record.id, record])).forEach((record) => {
-    const code = record.clientCode.trim().toUpperCase();
-    managementAttemptsByCode.set(code, (managementAttemptsByCode.get(code) || 0) + 1);
-  });
+  const managementAttemptsByCode = useMemo(() => {
+    const attempts = new Map<string, number>();
+    new Map(agentAuditRecords
+      .filter((record) => record.aiVerdict !== 'Inválida' && !record.agentName?.includes('compañera'))
+      .map((record) => [record.id, record])).forEach((record) => {
+      const code = record.clientCode.trim().toUpperCase();
+      attempts.set(code, (attempts.get(code) || 0) + 1);
+    });
+    return attempts;
+  }, [agentAuditRecords]);
   const canEscalateClient = (client: Client) =>
     !readOnly && (managementAttemptsByCode.get(client.code.trim().toUpperCase()) || 0) >= 2;
   const escalateClient = async (client: Client) => {
