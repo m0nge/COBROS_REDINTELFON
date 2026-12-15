@@ -264,7 +264,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalatingCode, setEscalatingCode] = useState('');
   const [escalationMessage, setEscalationMessage] = useState('');
   const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
-  const [otherAgentInactiveCodes, setOtherAgentInactiveCodes] = useState<Set<string>>(() => new Set());
+  const [blockedOwnerInactiveCodes, setBlockedOwnerInactiveCodes] = useState<Set<string>>(() => new Set());
   const [inactiveFillerNote, setInactiveFillerNote] = useState('');
   useEffect(() => {
     if (readOnly) return;
@@ -1452,12 +1452,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         && dailyAgendaSnapshot.dateKey === dateKey
         ? dailyAgendaSnapshot.rows
         : [];
-      const savedRows = dateKey >= todayKey && otherAgentInactiveCodes.size > 0
+      const savedRows = dateKey >= todayKey && blockedOwnerInactiveCodes.size > 0
         ? rawSavedRows.filter((row) => {
           const code = String(row.clientCode || '').trim().toUpperCase();
           const isUnmanagedInactive = row.classification === 'unmanaged'
             && String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
-          return !(isUnmanagedInactive && otherAgentInactiveCodes.has(code));
+          return !(isUnmanagedInactive && blockedOwnerInactiveCodes.has(code));
         })
         : rawSavedRows;
       let daySlots = savedRows.length > 0
@@ -1505,13 +1505,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     dailyQuota,
     todayKey,
     inactiveFillerClients,
-    otherAgentInactiveCodes,
+    blockedOwnerInactiveCodes,
   ]);
 
   useEffect(() => {
     if (!monthlyStateLoaded || selectedMonthKey !== currentMonthKey) {
       setInactiveFillerClients([]);
-      setOtherAgentInactiveCodes(new Set());
+      setBlockedOwnerInactiveCodes(new Set());
       return;
     }
     const todayDayNumber = Number(todayKey.slice(8, 10));
@@ -1519,7 +1519,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const missing = Math.max(0, dailyQuota - plannedTodaySlots.length);
     if (missing === 0) {
       setInactiveFillerClients([]);
-      setOtherAgentInactiveCodes(new Set());
+      setBlockedOwnerInactiveCodes(new Set());
       return;
     }
     let cancelled = false;
@@ -1538,14 +1538,14 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       .then((response) => response.json().catch(() => ({})))
       .then((payload) => {
         if (cancelled) return;
-        const blocked = Array.isArray(payload?.otherAgentAssignedCodes)
+        const blocked = Array.isArray(payload?.blockedOwnerCodes)
           ? new Set<string>(
-              payload.otherAgentAssignedCodes
+              payload.blockedOwnerCodes
                 .map((code: unknown) => String(code || '').trim().toUpperCase())
                 .filter(Boolean),
             )
           : new Set<string>();
-        setOtherAgentInactiveCodes(blocked);
+        setBlockedOwnerInactiveCodes(blocked);
         const rows = Array.isArray(payload?.clients) ? payload.clients : [];
         const mapped: Client[] = rows.map((row: Record<string, unknown>) => ({
           code: String(row.code || '').trim().toUpperCase(),
@@ -1563,6 +1563,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           state: 'Pendiente',
           assignedAgentId: agent.id,
           assignedAgentName: agent.name,
+          ownerAgentName: String(row.ownerAgentName || ''),
         }));
         setInactiveFillerClients(mapped);
         if (payload?.warning) {
@@ -1803,12 +1804,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     && dailyAgendaSnapshot.dateKey === selectedDayKey
     ? dailyAgendaSnapshot.rows
     : [];
-  const savedRowsForSelectedDay = selectedDayKey >= todayKey && otherAgentInactiveCodes.size > 0
+  const savedRowsForSelectedDay = selectedDayKey >= todayKey && blockedOwnerInactiveCodes.size > 0
     ? rawSavedRowsForSelectedDay.filter((row) => {
       const code = String(row.clientCode || '').trim().toUpperCase();
       const isUnmanagedInactive = row.classification === 'unmanaged'
         && String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
-      return !(isUnmanagedInactive && otherAgentInactiveCodes.has(code));
+      return !(isUnmanagedInactive && blockedOwnerInactiveCodes.has(code));
     })
     : rawSavedRowsForSelectedDay;
   const frozenPlanSlots = useMemo(
@@ -2935,7 +2936,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                   <th className="py-3.5 px-3 text-center">Urgencia / Mora</th>
                   <th className="py-3.5 px-4 text-right">Monto a Cobrar</th>
                   <th className="py-3.5 px-4">Contacto / Teléfono</th>
-                  <th className="py-3.5 px-3">Gestor Comercial</th>
+                  <th className="py-3.5 px-3">Gestor / cartera</th>
                   <th className="py-3.5 px-3 text-center">Estado</th>
                   <th className="py-3.5 px-4 text-right">Acción</th>
                 </tr>
@@ -3067,7 +3068,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         {/* Gestor Comercial */}
                         <td className="py-3.5 px-3 text-slate-300 whitespace-nowrap">
                           <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800">
-                            {client.salesManager || 'Gestor RED'}
+                            {client.isInactive && client.ownerAgentName
+                              ? `Cartera: ${client.ownerAgentName}`
+                              : client.salesManager || 'Sin dato SAP'}
                           </span>
                         </td>
 
@@ -3372,7 +3375,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         {/* Gestor Comercial */}
                         <td className="py-3.5 px-4 text-slate-300 whitespace-nowrap">
                           <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800">
-                            {client.salesManager || 'Gestor RED'}
+                            {client.salesManager || 'Sin dato SAP'}
                           </span>
                         </td>
 

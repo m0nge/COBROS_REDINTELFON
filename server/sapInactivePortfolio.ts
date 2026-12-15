@@ -23,6 +23,8 @@ export interface InactiveFillerClient extends SapInactiveClient {
   totalDebt: number;
   moraRange: string;
   debtVerified: true;
+  ownerAgentId?: string;
+  ownerAgentName?: string;
 }
 
 interface InactiveSnapshot {
@@ -44,7 +46,13 @@ const LOW_MORA_DAYS_THRESHOLD = 90;
 const BACKGROUND_SCAN_MAX_CLIENTS = 300;
 const BACKGROUND_SCAN_CONCURRENCY = 6;
 const OWNER_CACHE_TTL_MS = 5 * 60 * 1000;
-const inactiveOwnerCaches = new Map<SapCountry, { owners: Map<string, Set<string>>; expiresAt: number }>();
+const OWNER_HISTORY_CHUNK_SIZE = 100;
+const OWNER_HISTORY_PAGE_SIZE = 1000;
+type InactiveOwnership = {
+  ownersByCode: Map<string, Set<string>>;
+  agentNamesById: Map<string, string>;
+};
+const inactiveOwnerCaches = new Map<SapCountry, { ownership: InactiveOwnership; expiresAt: number }>();
 
 function cardCodeSortNumber(code: string): number {
   const digits = String(code || '').replace(/\D/g, '');
@@ -236,7 +244,7 @@ export interface InactiveFillerSelectionResult {
   totalInactive: number;
   cachedPositive: number;
   probed: number;
-  otherAgentAssignedCodes: string[];
+  blockedOwnerCodes: string[];
 }
 
 export function filterInactiveCandidatesForAgent(
@@ -246,41 +254,61 @@ export function filterInactiveCandidatesForAgent(
 ): {
   allowedCandidates: SapInactiveClient[];
   ownedByRequestingAgentCodes: Set<string>;
-  otherAgentAssignedCodes: string[];
+  blockedOwnerCodes: string[];
 } {
   const normalizedAgentId = String(requestingAgentId || '').trim();
   const allowedCandidates: SapInactiveClient[] = [];
   const ownedByRequestingAgentCodes = new Set<string>();
-  const otherAgentAssignedCodes: string[] = [];
+  const blockedOwnerCodes: string[] = [];
 
   for (const client of candidates) {
     const owners = ownerAgentIdsByCode.get(client.code);
-    if (normalizedAgentId && owners && owners.size > 0) {
-      if (owners.has(normalizedAgentId)) {
+    if (normalizedAgentId) {
+      if (owners?.size === 1 && owners.has(normalizedAgentId)) {
         ownedByRequestingAgentCodes.add(client.code);
         allowedCandidates.push(client);
       } else {
-        otherAgentAssignedCodes.push(client.code);
+        blockedOwnerCodes.push(client.code);
       }
       continue;
     }
     allowedCandidates.push(client);
   }
 
-  return { allowedCandidates, ownedByRequestingAgentCodes, otherAgentAssignedCodes };
+  return { allowedCandidates, ownedByRequestingAgentCodes, blockedOwnerCodes };
+}
+
+export function preferLatestInactiveHistoryOwners(
+  ownersByCode: Map<string, Set<string>>,
+  historyRows: Array<Record<string, unknown>>,
+  inactiveCodes: Set<string>,
+  activeAgentIds: Set<string>,
+  resolvedCodes = new Set<string>(),
+): void {
+  for (const row of historyRows) {
+    const client = Array.isArray(row.clientes) ? row.clientes[0] : row.clientes;
+    const code = client && typeof client === 'object'
+      ? String((client as Record<string, unknown>).codigo || '').trim().toUpperCase()
+      : '';
+    const agentId = String(row.agente_id || '').trim();
+    if (!code || !inactiveCodes.has(code) || !activeAgentIds.has(agentId) || resolvedCodes.has(code)) continue;
+    ownersByCode.set(code, new Set([agentId]));
+    resolvedCodes.add(code);
+  }
 }
 
 async function loadInactiveOwnerAgentIdsByCode(
   country: SapCountry,
   inactiveClients: SapInactiveClient[],
-): Promise<Map<string, Set<string>>> {
+): Promise<InactiveOwnership> {
   if (process.env.NODE_ENV === 'production') {
     const cached = inactiveOwnerCaches.get(country);
     if (cached && cached.expiresAt > Date.now()) {
-      return cached.owners;
+      return cached.ownership;
     }
   }
   const ownersByCode = new Map<string, Set<string>>();
+  const agentNamesById = new Map<string, string>();
   const addOwner = (codeRaw: unknown, agentIdRaw: unknown) => {
     const code = String(codeRaw || '').trim().toUpperCase();
     const agentId = String(agentIdRaw || '').trim();
@@ -340,6 +368,11 @@ async function loadInactiveOwnerAgentIdsByCode(
     const activeAgentIds = new Set(
       activeAgents.map((agent) => String(agent.id || '').trim()).filter(Boolean),
     );
+    for (const agent of activeAgents) {
+      const id = String(agent.id || '').trim();
+      const name = String(agent.nombre || agent.name || '').trim();
+      if (id && name) agentNamesById.set(id, name);
+    }
 
     if (activeAgents.length > 0) {
       if (sapPortfolio?.clients?.length) {
@@ -360,39 +393,59 @@ async function loadInactiveOwnerAgentIdsByCode(
         }
       }
 
-      // Also attribute previously managed inactive clients to the active agent(s)
-      // who managed them in bitacora_gestiones so one agent's inactive history
-      // (e.g. CL003415 managed by Nelson) is never handed to another agent.
       const inactiveCodes = new Set(inactiveClients.map((client) => client.code));
-      const { body: historyRows } = await supabaseRestRequest(
-        `bitacora_gestiones?${new URLSearchParams({
-          select: 'agente_id,clientes!inner(codigo,pais)',
-          'clientes.pais': `eq.${country}`,
-          agente_id: `in.(${[...activeAgentIds].join(',')})`,
-          order: 'created_at.desc,id.desc',
-          limit: '10000',
-        }).toString()}`,
-      ).catch(() => ({ body: [] }));
-      if (Array.isArray(historyRows)) {
-        for (const row of historyRows as Array<Record<string, unknown>>) {
-          const client = Array.isArray(row.clientes) ? row.clientes[0] : row.clientes;
-          if (!client || typeof client !== 'object') continue;
-          const code = String((client as Record<string, unknown>).codigo || '').trim().toUpperCase();
-          if (!code || !inactiveCodes.has(code)) continue;
-          if (!ownersByCode.has(code)) {
-            addOwner(code, row.agente_id);
-          }
-        }
+      const inactiveCodeList = [...inactiveCodes];
+      const historyChunks: string[][] = [];
+      for (let index = 0; index < inactiveCodeList.length; index += OWNER_HISTORY_CHUNK_SIZE) {
+        historyChunks.push(inactiveCodeList.slice(index, index + OWNER_HISTORY_CHUNK_SIZE));
       }
+      let historyChunkCursor = 0;
+      const historyWorkers = Array.from(
+        { length: Math.min(6, historyChunks.length) },
+        async () => {
+          while (historyChunkCursor < historyChunks.length) {
+            const codes = historyChunks[historyChunkCursor++];
+            let offset = 0;
+            const resolvedHistoryCodes = new Set<string>();
+            while (true) {
+              const params = new URLSearchParams({
+                select: 'agente_id,clientes!inner(codigo,pais)',
+                'clientes.pais': `eq.${country}`,
+                'clientes.codigo': `in.(${codes.join(',')})`,
+                agente_id: `in.(${[...activeAgentIds].join(',')})`,
+                order: 'created_at.desc,id.desc',
+                limit: String(OWNER_HISTORY_PAGE_SIZE),
+                offset: String(offset),
+              });
+              const { body } = await supabaseRestRequest(`bitacora_gestiones?${params.toString()}`)
+                .catch(() => ({ body: [] }));
+              if (!Array.isArray(body)) break;
+              preferLatestInactiveHistoryOwners(
+                ownersByCode,
+                body,
+                inactiveCodes,
+                activeAgentIds,
+                resolvedHistoryCodes,
+              );
+              if (resolvedHistoryCodes.size >= codes.length || body.length < OWNER_HISTORY_PAGE_SIZE) break;
+              offset += OWNER_HISTORY_PAGE_SIZE;
+            }
+          }
+        },
+      );
+      await Promise.all(historyWorkers);
     }
   } catch {
     // Non-fatal: fall back to whatever ownership records were loaded.
   }
 
   if (process.env.NODE_ENV === 'production') {
-    inactiveOwnerCaches.set(country, { owners: ownersByCode, expiresAt: Date.now() + OWNER_CACHE_TTL_MS });
+    inactiveOwnerCaches.set(country, {
+      ownership: { ownersByCode, agentNamesById },
+      expiresAt: Date.now() + OWNER_CACHE_TTL_MS,
+    });
   }
-  return ownersByCode;
+  return { ownersByCode, agentNamesById };
 }
 
 async function persistInactiveSanUpserts(upsertRows: Array<Record<string, unknown>>): Promise<void> {
@@ -460,21 +513,21 @@ export async function selectInactiveFillerClients(
 ): Promise<InactiveFillerSelectionResult> {
   const target = Math.max(0, Math.min(40, Math.floor(neededCount)));
   if (target === 0) {
-    return { clients: [], totalInactive: 0, cachedPositive: 0, probed: 0, otherAgentAssignedCodes: [] };
+    return { clients: [], totalInactive: 0, cachedPositive: 0, probed: 0, blockedOwnerCodes: [] };
   }
 
   const excluded = new Set(
     [...excludeCodes].map((code) => String(code || '').trim().toUpperCase()).filter(Boolean),
   );
   const snapshot = await getSapInactivePortfolio(country);
-  const ownerAgentIdsByCode = requestingAgentId
+  const ownership = requestingAgentId
     ? await loadInactiveOwnerAgentIdsByCode(country, snapshot.clients)
-    : new Map<string, Set<string>>();
+    : { ownersByCode: new Map<string, Set<string>>(), agentNamesById: new Map<string, string>() };
   const {
     allowedCandidates,
     ownedByRequestingAgentCodes,
-    otherAgentAssignedCodes,
-  } = filterInactiveCandidatesForAgent(snapshot.clients, ownerAgentIdsByCode, requestingAgentId);
+    blockedOwnerCodes,
+  } = filterInactiveCandidatesForAgent(snapshot.clients, ownership.ownersByCode, requestingAgentId);
   const candidates = allowedCandidates.filter((client) => !excluded.has(client.code));
   if (candidates.length === 0) {
     return {
@@ -482,7 +535,7 @@ export async function selectInactiveFillerClients(
       totalInactive: snapshot.clients.length,
       cachedPositive: 0,
       probed: 0,
-      otherAgentAssignedCodes,
+      blockedOwnerCodes,
     };
   }
 
@@ -654,10 +707,20 @@ export async function selectInactiveFillerClients(
     : sortedVerified;
 
   return {
-    clients: ownedFirst.slice(0, target),
+    clients: ownedFirst.slice(0, target).map((client) => {
+      const owners = ownership.ownersByCode.get(client.code);
+      if (!owners || owners.size !== 1) return client;
+      const ownerAgentId = [...owners][0];
+      const ownerAgentName = ownership.agentNamesById.get(ownerAgentId);
+      return {
+        ...client,
+        ownerAgentId,
+        ...(ownerAgentName ? { ownerAgentName } : {}),
+      };
+    }),
     totalInactive: snapshot.clients.length,
     cachedPositive: cachedPositive.length,
     probed,
-    otherAgentAssignedCodes,
+    blockedOwnerCodes,
   };
 }
