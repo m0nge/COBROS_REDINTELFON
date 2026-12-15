@@ -815,7 +815,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     setReclamosSlaLoaded(false);
 
     const countryParam = client.country || 'SV';
-    authenticatedApiFetch(`/api/cliente360?cliente=${encodeURIComponent(client.code)}&pais=${countryParam}&section=core`)
+    authenticatedApiFetch(`/api/cliente360?cliente=${encodeURIComponent(client.code)}&pais=${countryParam}&section=core&refresh=1`)
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
@@ -947,7 +947,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     };
   }, [client.code, client.country]);
 
-  const loadSanSection = useCallback(async (section: 'anexos' | 'pagos' | 'equipos') => {
+  const loadSanSection = useCallback(async (section: 'info' | 'anexos' | 'pagos' | 'equipos') => {
     if (san360?.loadedSections?.includes(section) || loadingSanSections.has(section)) return;
     setLoadingSanSections((current) => new Set(current).add(section));
     setSanSectionErrors((current) => {
@@ -960,11 +960,22 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       pais: client.country || 'SV',
       section,
     });
+    if (section === 'info') params.set('refresh', '1');
     try {
       const response = await authenticatedApiFetch(`/api/cliente360?${params.toString()}`);
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || payload.success !== true || !payload.data) {
         throw new Error(payload.error || 'No se pudo cargar esta sección desde SAN.');
+      }
+      if (section === 'info' && payload.data.clientInfo && onUpdateClientData) {
+        const updates: Partial<Client> = {};
+        if (payload.data.clientInfo.CardName && payload.data.clientInfo.CardName !== client.name) {
+          updates.name = payload.data.clientInfo.CardName;
+        }
+        if (payload.data.clientInfo.CATEGORIA && payload.data.clientInfo.CATEGORIA !== client.classification) {
+          updates.classification = payload.data.clientInfo.CATEGORIA;
+        }
+        if (Object.keys(updates).length > 0) onUpdateClientData(client.code, updates);
       }
       setSan360((current) => {
         if (!current || current.clientCode !== client.code || current.country !== client.country) return current;
@@ -987,18 +998,16 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         return next;
       });
     }
-  }, [client.code, client.country, san360?.loadedSections, loadingSanSections]);
+  }, [client.code, client.country, client.name, client.classification, onUpdateClientData, san360?.loadedSections, loadingSanSections]);
 
   useEffect(() => {
-    if (
-      (sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos')
-      && san360
-      && !san360.loadedSections?.includes(sectionATab)
-      && !sanSectionErrors[sectionATab]
-      && !loadingSanSections.has(sectionATab)
-    ) {
-      void loadSanSection(sectionATab);
-    }
+    const section = sectionATab === 'cliente'
+      ? 'info'
+      : sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos'
+        ? sectionATab
+        : null;
+    if (!section || !san360 || san360.loadedSections?.includes(section) || sanSectionErrors[section] || loadingSanSections.has(section)) return;
+    void loadSanSection(section);
   }, [sectionATab, san360, loadingSanSections, sanSectionErrors, loadSanSection]);
 
   const currentSelectedScript =
@@ -2149,7 +2158,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
               <div className="p-6 rounded-xl bg-slate-900/60 border border-slate-800 text-center space-y-3">
                 <RefreshCw className="w-6 h-6 text-blue-400 animate-spin mx-auto" />
                 <p className="text-xs text-slate-300 font-medium">
-                  Consultando base de facturación y servicios del cliente en SAN...
+                  Consultando facturas recientes del cliente en SAN...
                 </p>
                 <p className="text-[11px] text-slate-500 font-mono">
                   CL:{client.code} · País:{client.country}
@@ -2397,7 +2406,8 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            if (sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos') {
+                            if (sectionATab === 'cliente') void loadSanSection('info');
+                            else if (sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos') {
                               void loadSanSection(sectionATab);
                             }
                           }}
@@ -2555,6 +2565,19 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                 {/* ========================================================================= */}
                 {sectionATab === 'cliente' && (
                   <div className="space-y-3 animate-fade-in text-xs">
+                    {loadingSanSections.has('info') && (
+                      <div className="rounded-lg border border-blue-700/40 bg-blue-950/30 px-3 py-2 text-[11px] text-blue-200" role="status">
+                        Actualizando la ficha del cliente con datos recientes de SAN…
+                      </div>
+                    )}
+                    {sanSectionErrors.info && (
+                      <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-800/60 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                        <span>{sanSectionErrors.info}</span>
+                        <button type="button" onClick={() => void loadSanSection('info')} className="shrink-0 text-blue-300 hover:text-blue-200">
+                          Reintentar
+                        </button>
+                      </div>
+                    )}
                     {/* Contactos de cobros importados desde la plantilla regional */}
                     <div className="rounded-xl p-3.5 bg-slate-900/80 border border-slate-800 space-y-3">
                       <div className="font-bold text-slate-300 uppercase tracking-wider text-[11px] border-b border-slate-800/80 pb-1.5 flex items-center justify-between">

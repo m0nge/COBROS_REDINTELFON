@@ -1,4 +1,4 @@
-// Vercel Serverless Function: Proxy for SAN Cliente 360 & DTE Facturación
+// API proxy for SAN Cliente 360 & DTE Facturación
 import {
   assertAgentClientAccess,
   authenticateAgentRequest,
@@ -20,7 +20,7 @@ type SanFetchResult =
 
 async function fetchSanSubEndpoint(endpoint: string, cliente: string, pais: string, timeoutMs = 25000) {
   if (!sanApiKey) {
-    return { ok: false, error: 'Falta configurar SAN_API_KEY en las variables de Vercel para Production.' } satisfies SanFetchResult;
+    return { ok: false, error: 'Falta configurar SAN_API_KEY en el servidor de la aplicación.' } satisfies SanFetchResult;
   }
 
   const retryableStatuses = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -124,7 +124,7 @@ export default async function handler(req: any, res: any) {
     || (req.url && new URL(req.url, 'http://localhost').searchParams.get('section'))
     || 'all';
   const section = String(querySection).toLowerCase();
-  const supportedSections = ['all', 'core', 'anexos', 'servicios', 'pagos', 'equipos'];
+  const supportedSections = ['all', 'core', 'info', 'anexos', 'servicios', 'pagos', 'equipos'];
 
   if (!cliente) {
     return res.status(400).json({ success: false, error: 'Código de cliente requerido' });
@@ -146,7 +146,7 @@ export default async function handler(req: any, res: any) {
   const now = Date.now();
   const cached = sanCache.get(cacheKey);
   const sectionsToCheck = section === 'all'
-    ? ['core', 'anexos', 'servicios', 'pagos', 'equipos']
+    ? ['core', 'info', 'anexos', 'servicios', 'pagos', 'equipos']
     : [section];
   if (!forceRefresh && cached) {
     const isFresh = sectionsToCheck.every((cachedSection) => {
@@ -172,7 +172,7 @@ export default async function handler(req: any, res: any) {
   const fetchPromise = (async () => {
     const requested = (name: string) =>
       section === 'all'
-      || (section === 'core' && (name === 'info' || name === 'facturas'))
+      || (section === 'core' && name === 'facturas')
       || section === name;
     const [infoResult, anexosResult, facturasResult, claimsResult, pagosResult, equiposResult] = await Promise.all([
       requested('info') ? fetchSanSubEndpoint('infoClienteSap', cliente, pais, 15000) : Promise.resolve(null),
@@ -195,6 +195,8 @@ export default async function handler(req: any, res: any) {
           ? pagosResult
           : section === 'equipos'
             ? equiposResult
+            : section === 'info'
+              ? infoResult
             : null;
     if (sectionResult && !sectionResult.ok) {
       throw new Error(sectionResult.error);
@@ -219,7 +221,7 @@ export default async function handler(req: any, res: any) {
 
     const clientInfo = infoResult
       ? Array.isArray(infoRaw) && infoRaw.length > 0 ? infoRaw[0] : null
-      : cachedData?.clientInfo || null;
+      : section === 'core' ? null : cachedData?.clientInfo || null;
     const anexosData = anexosResult
       ? Array.isArray(anexosRaw) && anexosRaw.length > 0 ? anexosRaw[0] : null
       : cachedData?.anexosData || null;
@@ -359,7 +361,7 @@ export default async function handler(req: any, res: any) {
           ...(claimsResult ? { claimsCount: claims.length } : {}),
         };
     const completedSections = section === 'all'
-      ? ['core', 'anexos', 'servicios', 'pagos', 'equipos']
+      ? ['core', 'info', 'anexos', 'servicios', 'pagos', 'equipos']
       : [section];
     const completedAt = Date.now();
     const loadedAt = {
@@ -371,6 +373,7 @@ export default async function handler(req: any, res: any) {
         .filter(([, loadedTimestamp]) => completedAt - loadedTimestamp < SAN_CACHE_TTL_MS)
         .map(([loadedSection]) => loadedSection),
     );
+    if (section === 'core') loadedSections.delete('info');
     const result = {
       ...cachedData,
       clientCode: cliente,

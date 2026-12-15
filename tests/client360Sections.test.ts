@@ -27,7 +27,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-test('loads core SAN data first and merges optional sections without losing invoice data', async () => {
+test('loads fresh invoices first and fetches live client info only when requested', async () => {
   const originalFetch = globalThis.fetch;
   const originalUrl = process.env.SUPABASE_URL;
   const originalKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -88,13 +88,29 @@ test('loads core SAN data first and merges optional sections without losing invo
     assert.equal(core.statusCode, 200);
     assert.deepEqual(
       sanPaths.map((path) => path.split('/').at(-1)).sort(),
-      ['infoClienteSap', 'tablaFacturaR.html'].sort(),
+      ['tablaFacturaR.html'],
     );
     const coreData = core.payload.data;
     assert.deepEqual(coreData.loadedSections, ['core']);
+    assert.equal(coreData.clientInfo, null);
     assert.equal(coreData.invoiceDataAvailable, true);
     assert.equal(coreData.summary.pendientesMonto, 100);
     assert.deepEqual(coreData.payments, []);
+
+    const info = responseMock();
+    await handler({
+      method: 'GET',
+      headers: { authorization: 'Bearer test-session' },
+      query: { cliente: 'CL-PERF-001', pais: 'SV', section: 'info', refresh: '1' },
+    }, info);
+
+    assert.equal(info.statusCode, 200);
+    assert.equal(info.payload.data.clientInfo.CardName, 'Cliente de prueba');
+    assert.deepEqual(info.payload.data.loadedSections.sort(), ['core', 'info']);
+    assert.deepEqual(
+      sanPaths.map((path) => path.split('/').at(-1)).sort(),
+      ['infoClienteSap', 'tablaFacturaR.html'].sort(),
+    );
 
     const anexos = responseMock();
     await handler({
@@ -108,7 +124,7 @@ test('loads core SAN data first and merges optional sections without losing invo
       sanPaths.map((path) => path.split('/').at(-1)).sort(),
       ['infoClienteSap', 'tablaFacturaR.html', 'informacionAnexos.html'].sort(),
     );
-    assert.deepEqual(anexos.payload.data.loadedSections.sort(), ['anexos', 'core']);
+    assert.deepEqual(anexos.payload.data.loadedSections.sort(), ['anexos', 'core', 'info']);
     assert.equal(anexos.payload.data.invoices.length, 1);
     assert.equal(anexos.payload.data.summary.pendientesMonto, 100);
     assert.equal(anexos.payload.data.anexosData.anexos[0].anexo, '70000001');
