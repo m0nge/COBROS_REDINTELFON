@@ -81,6 +81,7 @@ export interface Client {
   assignedAgentId?: string;
   assignedAgentIds?: string[];
   assignedAgentName?: string;
+  ownerAgentName?: string;
   isFixedAssignment?: boolean;
   isSharedAssignment?: boolean;
   sharedManagementHistory?: Array<{

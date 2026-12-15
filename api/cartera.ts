@@ -335,7 +335,7 @@ export default async function handler(req: any, res: any) {
         cachedPositive: result.cachedPositive,
         probed: result.probed,
         clients: result.clients,
-        otherAgentAssignedCodes: result.otherAgentAssignedCodes,
+        blockedOwnerCodes: result.blockedOwnerCodes,
       });
     } catch (error) {
       const code = error instanceof Error ? error.message : 'SAP_INACTIVE_UNAVAILABLE';

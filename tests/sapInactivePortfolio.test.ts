@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   filterInactiveCandidatesForAgent,
   parseInactiveSapPayload,
+  preferLatestInactiveHistoryOwners,
   sortInactiveFillersByLowestMora,
 } from '../server/sapInactivePortfolio.ts';
 import {
@@ -371,7 +372,7 @@ test('restoreDailyAgendaSlotsFromSnapshot and mergeDailyReportRows replace unman
   );
 });
 
-test('filterInactiveCandidatesForAgent excludes inactive clients owned by another agent and prioritizes own clients', () => {
+test('filterInactiveCandidatesForAgent only returns inactive clients with a unique matching owner', () => {
   const candidates = [
     { code: 'CL003479', name: 'GEOVANY', status: 'Inactivo' as const, country: 'SV' as const },
     { code: 'CL003415', name: 'CLIENTE NELSON', status: 'Inactivo' as const, country: 'SV' as const },
@@ -387,8 +388,44 @@ test('filterInactiveCandidatesForAgent excludes inactive clients owned by anothe
   const filtered = filterInactiveCandidatesForAgent(candidates, owners, 'agent-mirna');
   assert.deepEqual(
     filtered.allowedCandidates.map((c) => c.code),
-    ['CL003999', 'CL004000'],
+    ['CL003999'],
   );
   assert.deepEqual([...filtered.ownedByRequestingAgentCodes], ['CL003999']);
-  assert.deepEqual(filtered.otherAgentAssignedCodes, ['CL003479', 'CL003415']);
+  assert.deepEqual(filtered.blockedOwnerCodes, ['CL003479', 'CL003415', 'CL004000']);
+});
+
+test('latest active-agent management overrides stale inactive ownership and blocks conflicts', () => {
+  const owners = new Map<string, Set<string>>([
+    ['CL-NELSON', new Set(['agent-mirna'])],
+    ['CL-HECTOR', new Set(['agent-nelson'])],
+    ['CL-CONFLICT', new Set(['agent-mirna', 'agent-nelson'])],
+  ]);
+  const inactiveCodes = new Set(['CL-NELSON', 'CL-HECTOR', 'CL-CONFLICT']);
+  const activeAgentIds = new Set(['agent-mirna', 'agent-nelson']);
+  const newestRows = [
+    { agente_id: 'agent-nelson', clientes: { codigo: 'CL-NELSON' } },
+    { agente_id: 'agent-mirna', clientes: { codigo: 'CL-HECTOR' } },
+  ];
+  const olderRows = [
+    { agente_id: 'agent-mirna', clientes: { codigo: 'CL-NELSON' } },
+    { agente_id: 'agent-nelson', clientes: { codigo: 'CL-HECTOR' } },
+  ];
+  const resolvedCodes = new Set<string>();
+
+  preferLatestInactiveHistoryOwners(owners, newestRows, inactiveCodes, activeAgentIds, resolvedCodes);
+  preferLatestInactiveHistoryOwners(owners, olderRows, inactiveCodes, activeAgentIds, resolvedCodes);
+
+  const candidates = [...inactiveCodes].map((code) => ({
+    code,
+    name: code,
+    status: 'Inactivo' as const,
+    country: 'SV' as const,
+  }));
+  const forMirna = filterInactiveCandidatesForAgent(candidates, owners, 'agent-mirna');
+  const forNelson = filterInactiveCandidatesForAgent(candidates, owners, 'agent-nelson');
+
+  assert.deepEqual(forMirna.allowedCandidates.map((client) => client.code), ['CL-HECTOR']);
+  assert.deepEqual(forNelson.allowedCandidates.map((client) => client.code), ['CL-NELSON']);
+  assert.deepEqual(forMirna.blockedOwnerCodes, ['CL-NELSON', 'CL-CONFLICT']);
+  assert.deepEqual(forNelson.blockedOwnerCodes, ['CL-HECTOR', 'CL-CONFLICT']);
 });
