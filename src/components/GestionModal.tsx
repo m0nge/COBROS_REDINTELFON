@@ -530,6 +530,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     setAppliedPbxRangeTo(to);
     setPbxDestinationPhone(String(pbxDestinationDefault));
     setAppliedPbxDestinationPhone(String(pbxDestinationDefault));
+    setPbxCalls([]);
+    setPbxCallsLoading(false);
+    setPbxCallsError('');
     setSelectedPbxCallId('');
     setPbxSearchRequested(false);
     setPbxTranscriptReview(null);
