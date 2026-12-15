@@ -756,7 +756,7 @@ export default function App() {
 
   const handleSaveEscalatedManagement = async (
     record: GestionAuditRecord,
-  ): Promise<'saved' | 'failed' | 'skipped'> => {
+  ): Promise<'saved' | 'failed' | 'skipped' | 'pending'> => {
     const dynamicValues = record.dynamicValues || {};
     const isPayment = record.agreement === 'Pago realizado'
       || dynamicValues.paymentOutcome === 'payment_received';
@@ -807,7 +807,7 @@ export default function App() {
     clientCode: string,
     updatedRecord?: Partial<Client>,
     auditRecord?: GestionAuditRecord,
-    makeSyncStatus?: 'saved' | 'failed' | 'skipped',
+    makeSyncStatus?: 'saved' | 'failed' | 'skipped' | 'pending',
   ) => {
     const wasEditing = Boolean(selectedGestionForEdit);
     const evaluatorNote = auditRecord?.dynamicValues?.aiEvaluationStatus === 'unavailable_local_validation_used'
@@ -824,6 +824,8 @@ export default function App() {
       showToast(`✓ Gestión guardada para ${clientCode}. Make aceptó el envío; eso no confirma que SAN ya la registró.${evaluatorNote}`);
     } else if (makeSyncStatus === 'failed') {
       showToast(`✓ Gestión guardada para ${clientCode}. El envío a Make falló o quedó pendiente; la gestión no se perdió.${evaluatorNote}`);
+    } else if (makeSyncStatus === 'pending') {
+      showToast(`✓ Gestión guardada para ${clientCode}. La sincronización con Make sigue en segundo plano.${evaluatorNote}`);
     } else if (makeSyncStatus === 'skipped' && updatedRecord?.state === 'Reprogramado') {
       showToast(`✓ Reprogramación guardada en Tus Gestiones para el cliente ${clientCode}.${evaluatorNote}`);
     } else {

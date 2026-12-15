@@ -8,7 +8,7 @@ import {
   supabaseRestRequest,
 } from '../supabaseAuth.js';
 import { isKnownTelegestionTipification, isPromiseTipificationCode } from '../../shared/telegestion.js';
-import { sendMakeTelegestion } from '../makeTelegestion.js';
+import { sendMakeTelegestionWithResponseBudget } from '../makeTelegestion.js';
 
 type Country = 'SV' | 'GT';
 
@@ -364,7 +364,7 @@ async function manageClassicEscalation(context: any, country: Country, body: Rec
   }, context);
 
   const makeSync = tipificationCode
-    ? await sendMakeTelegestion({
+    ? await sendMakeTelegestionWithResponseBudget({
         clientCode,
         clientName: text(client.nombre),
         country,

@@ -8,7 +8,7 @@ import {
 } from '../supabaseAuth.js';
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
 import { isPaidTipificationCode } from '../../shared/telegestion.js';
-import { sendMakeTelegestion } from '../makeTelegestion.js';
+import { sendMakeTelegestionWithResponseBudget } from '../makeTelegestion.js';
 import {
   getPbxUsernameFromEmail,
   isPbxDateKeyAllowed,
@@ -377,7 +377,7 @@ export default async function handler(req: any, res: any) {
       console.error('Failed to close escalation after a registered payment:', error);
     }
 
-    const makeSync = await sendMakeTelegestion({
+    const makeSync = await sendMakeTelegestionWithResponseBudget({
       clientCode,
       clientName: String(clientRows[0].nombre || ''),
       country,

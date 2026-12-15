@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildMakeTelegestionPayload,
   sendMakeTelegestion,
+  sendMakeTelegestionWithResponseBudget,
   type MakeTelegestionInput,
 } from '../server/makeTelegestion.ts';
 
@@ -174,6 +175,33 @@ test('reports webhook success for any 2xx response and sends only the mapped pay
     const body = JSON.parse(String(calls[0].init?.body));
     assert.equal(body.tipo_gestion, '200');
     assert.equal(body.paymentEvidencePath, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) delete process.env.MAKE_TELEGESTION_WEBHOOK_URL;
+    else process.env.MAKE_TELEGESTION_WEBHOOK_URL = originalUrl;
+  }
+});
+
+test('returns while a slow Make delivery continues in the background', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalUrl = process.env.MAKE_TELEGESTION_WEBHOOK_URL;
+  let resolveBackgroundResult!: (status: string) => void;
+  const backgroundResult = new Promise<string>((resolve) => {
+    resolveBackgroundResult = resolve;
+  });
+  process.env.MAKE_TELEGESTION_WEBHOOK_URL = 'https://make.example.invalid/hooks/telegestion';
+  globalThis.fetch = (async () => {
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    return new Response('accepted', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const result = await sendMakeTelegestionWithResponseBudget(baseInput, (settled) => {
+      resolveBackgroundResult(settled.status);
+    });
+
+    assert.deepEqual(result, { status: 'pending' });
+    assert.equal(await backgroundResult, 'saved');
   } finally {
     globalThis.fetch = originalFetch;
     if (originalUrl === undefined) delete process.env.MAKE_TELEGESTION_WEBHOOK_URL;

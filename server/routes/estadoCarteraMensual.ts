@@ -23,9 +23,9 @@ import {
   getGeneralPortfolioManagementBlockReason,
 } from '../../src/utils/managementEligibility.js';
 
-const AGENDA_REFRESH_WAIT_MS = 2500;
-const FORCE_AGENDA_REFRESH_WAIT_MS = 12000;
-const DUE_PROMISE_VERIFY_WAIT_MS = 2500;
+const AGENDA_REFRESH_WAIT_MS = 250;
+const FORCE_AGENDA_REFRESH_WAIT_MS = 250;
+const DUE_PROMISE_VERIFY_WAIT_MS = 250;
 const ADMIN_AGENT_IDS_CACHE_TTL_MS = 5 * 60 * 1000;
 const SUPABASE_CHUNK_CONCURRENCY = 6;
 const agendaRefreshScans = new Map<string, ReturnType<typeof scanAssignedPortfolioBalances>>();

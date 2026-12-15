@@ -265,6 +265,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalationMessage, setEscalationMessage] = useState('');
   const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
   const [inactiveFillerDateKey, setInactiveFillerDateKey] = useState('');
+  const [inactiveFillerScanPending, setInactiveFillerScanPending] = useState(false);
   const [blockedOwnerInactiveCodes, setBlockedOwnerInactiveCodes] = useState<Set<string>>(() => new Set());
   const [inactiveFillerNote, setInactiveFillerNote] = useState('');
   useEffect(() => {
@@ -1525,6 +1526,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     ) {
       setInactiveFillerClients([]);
       setInactiveFillerDateKey('');
+      setInactiveFillerScanPending(false);
       setBlockedOwnerInactiveCodes(new Set());
       setInactiveFillerNote('');
       return;
@@ -1532,6 +1534,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     if (inactiveFillerDateKey && inactiveFillerDateKey !== selectedDayKey) {
       setInactiveFillerClients([]);
       setInactiveFillerDateKey('');
+      setInactiveFillerScanPending(false);
       setBlockedOwnerInactiveCodes(new Set());
       setInactiveFillerNote('');
     }
@@ -1555,6 +1558,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     if (missing === 0) {
       setInactiveFillerClients([]);
       setInactiveFillerDateKey(selectedDayKey);
+      setInactiveFillerScanPending(false);
       setBlockedOwnerInactiveCodes(new Set());
       setInactiveFillerNote('');
       return;
@@ -1611,7 +1615,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           ownerAgentName: String(row.ownerAgentName || ''),
         }));
         setInactiveFillerClients(mapped);
-        if (payload?.scanPending) {
+        const scanPending = payload?.scanPending === true;
+        setInactiveFillerScanPending(scanPending);
+        if (scanPending) {
           setInactiveFillerNote(mapped.length > 0
             ? `Verificación en curso: ${mapped.length} inactivos elegibles listos; la agenda se actualizará al terminar.`
             : 'Verificando la mora de los inactivos elegibles; la agenda se actualizará automáticamente.');
@@ -1639,10 +1645,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       } catch {
         if (!cancelled) {
           setInactiveFillerDateKey(selectedDayKey);
+          setInactiveFillerScanPending(false);
           setInactiveFillerNote('No se pudo consultar la cartera de inactivos.');
         }
       }
     };
+    setInactiveFillerScanPending(true);
     void loadInactiveFillers();
     return () => {
       cancelled = true;
@@ -2341,6 +2349,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       || !monthlyStateLoaded
       || selectedDayKey !== todayKey
       || dailyAgendaSnapshotLoadedKey !== `${agent.id}:${todayKey}`
+      || (inactiveFillerScanPending && selectedDayKey === todayKey)
     ) return;
     const dateParts = getElSalvadorDateParts();
     const todayIsBusinessDay = isBusinessDayOfMonth(dateParts.year, dateParts.month - 1, dateParts.day);
@@ -2416,6 +2425,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     readOnly,
     selectedDayKey,
     todayKey,
+    inactiveFillerScanPending,
   ]);
 
   const handleExportDailyXLSX = () => {

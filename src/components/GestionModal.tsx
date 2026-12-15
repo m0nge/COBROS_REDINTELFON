@@ -81,9 +81,9 @@ interface GestionModalProps {
     clientId: string,
     updatedRecord: Partial<Client>,
     auditRecord?: GestionAuditRecord,
-    makeSyncStatus?: 'saved' | 'failed' | 'skipped',
+    makeSyncStatus?: 'saved' | 'failed' | 'skipped' | 'pending',
   ) => void;
-  onSaveEscalatedManagement?: (record: GestionAuditRecord) => Promise<'saved' | 'failed' | 'skipped'>;
+  onSaveEscalatedManagement?: (record: GestionAuditRecord) => Promise<'saved' | 'failed' | 'skipped' | 'pending'>;
   hidePaymentOptions?: boolean;
   existingRecord?: GestionAuditRecord;
   onUpdateClientData?: (clientCode: string, updates: Partial<Client>) => void;
@@ -1336,7 +1336,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     if (!existingRecord && isPromiseTipification && successfulContact === 'Sí' && !isPaymentOutcome) {
       setIsEvaluatingAI(true);
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 10_000);
+      const timeout = window.setTimeout(() => controller.abort(), 3_000);
       try {
         const res = await fetch('/api/evaluar-gestion', {
           method: 'POST',
@@ -1701,7 +1701,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
     // Record into Supabase database
     let pbxCallOmitted = false;
-    let makeSyncStatus: 'saved' | 'failed' | 'skipped' | undefined;
+    let makeSyncStatus: 'saved' | 'failed' | 'skipped' | 'pending' | undefined;
     try {
       if (onSaveEscalatedManagement) {
         makeSyncStatus = await onSaveEscalatedManagement(newAuditRecord);
