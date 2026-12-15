@@ -333,7 +333,9 @@ export default async function handler(req: any, res: any) {
         count: result.clients.length,
         totalInactive: result.totalInactive,
         cachedPositive: result.cachedPositive,
-        probed: result.probed,
+        scanPending: result.scanPending,
+        eligibleOwnerCount: result.eligibleOwnerCount,
+        candidateCount: result.candidateCount,
         clients: result.clients,
         blockedOwnerCodes: result.blockedOwnerCodes,
       });

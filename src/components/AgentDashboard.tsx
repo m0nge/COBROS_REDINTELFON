@@ -1559,11 +1559,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       setInactiveFillerNote('');
       return;
     }
-    setInactiveFillerClients([]);
-    setInactiveFillerDateKey('');
-    setBlockedOwnerInactiveCodes(new Set());
-    setInactiveFillerNote('');
     let cancelled = false;
+    let retryTimer: number | undefined;
     const unmanagedInactiveRows = snapshotRows.filter((row) =>
       row.classification === 'unmanaged'
       && String(row.callRoundLabel || '').toLowerCase().includes('inactiva'),
@@ -1580,9 +1577,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       faltantes: String(needed),
       excluir: [...excludeCodes].slice(0, 250).join(','),
     });
-    void authenticatedApiFetch(`/api/cartera?${params.toString()}`, { cache: 'no-store' })
-      .then((response) => response.json().catch(() => ({})))
-      .then((payload) => {
+    const loadInactiveFillers = async () => {
+      try {
+        const response = await authenticatedApiFetch(`/api/cartera?${params.toString()}`, { cache: 'no-store' });
+        const payload = await response.json().catch(() => ({}));
         if (cancelled) return;
         setInactiveFillerDateKey(selectedDayKey);
         const blocked = Array.isArray(payload?.blockedOwnerCodes)
@@ -1613,25 +1611,42 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           ownerAgentName: String(row.ownerAgentName || ''),
         }));
         setInactiveFillerClients(mapped);
-        if (payload?.warning) {
+        if (payload?.scanPending) {
+          setInactiveFillerNote(mapped.length > 0
+            ? `Verificación en curso: ${mapped.length} inactivos elegibles listos; la agenda se actualizará al terminar.`
+            : 'Verificando la mora de los inactivos elegibles; la agenda se actualizará automáticamente.');
+          retryTimer = window.setTimeout(() => void loadInactiveFillers(), 5000);
+        } else if (payload?.warning) {
           setInactiveFillerNote(`Inactivos SAP: ${String(payload.warning)}`);
         } else if (mapped.length > 0) {
-          setInactiveFillerNote(`Se agregaron ${mapped.length} clientes inactivos de menor mora para completar la meta.`);
+          const shortfall = mapped.length < needed;
+          setInactiveFillerNote(shortfall
+            ? `Se agregaron ${mapped.length} inactivos elegibles de menor mora; no hay suficientes con saldo verificado y dueño confirmado para completar la meta.`
+            : `Se agregaron ${mapped.length} clientes inactivos elegibles de menor mora.`);
         } else if (Number(payload?.totalInactive) > 0) {
-          setInactiveFillerNote(`Inactivos SAP: ${Number(payload.totalInactive)} encontrados (${Number(payload?.probed) || 0} verificados en SAN), 0 con mora pendiente.`);
+          const totalInactive = Number(payload.totalInactive);
+          const eligibleOwnerCount = Number(payload?.eligibleOwnerCount) || 0;
+          const candidateCount = Number(payload?.candidateCount) || 0;
+          const blockedCount = blocked.size;
+          setInactiveFillerNote(eligibleOwnerCount === 0
+            ? `Inactivos SAP: ${totalInactive} encontrados; ninguno tiene dueño único coincidente con esta cartera (${blockedCount} bloqueados).`
+            : candidateCount === 0
+              ? `Inactivos SAP: ${totalInactive} encontrados; los ${eligibleOwnerCount} de esta cartera ya están asignados o excluidos de este día.`
+              : `Inactivos SAP: ${totalInactive} encontrados; ${candidateCount} candidatos de esta cartera, pero no se verificaron más saldos positivos.`);
         } else {
           setInactiveFillerNote('');
         }
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) {
-          setInactiveFillerClients([]);
           setInactiveFillerDateKey(selectedDayKey);
           setInactiveFillerNote('No se pudo consultar la cartera de inactivos.');
         }
-      });
+      }
+    };
+    void loadInactiveFillers();
     return () => {
       cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   }, [
     monthlyStateLoaded,
