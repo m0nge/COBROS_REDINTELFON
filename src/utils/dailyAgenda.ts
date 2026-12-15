@@ -502,12 +502,12 @@ export function buildLateMonthFollowUpCodes(
       agreement.includes('promesa') || agreement.includes('negociación')
     ) && /^\d{4}-\d{2}-\d{2}$/.test(promiseDate);
     if (hasValidLatestPromise && !overduePromise) continue;
-    if (overduePromise) overdueCodes.push(code);
-    else if (rescheduledForDate) rescheduledCodes.push(code);
+    if (rescheduledForDate) rescheduledCodes.push(code);
+    else if (overduePromise) overdueCodes.push(code);
     else if (noSuccessfulContact) uncontactedFollowUps.push(code);
   }
 
-  return [...overdueCodes, ...rescheduledCodes, ...uncontactedFollowUps];
+  return [...rescheduledCodes, ...overdueCodes, ...uncontactedFollowUps];
 }
 
 function dateKeyInElSalvador(value: string): string {
@@ -606,17 +606,18 @@ export function buildDailyAgendaPriorityCodes(
   const eligibleCodes = orderedCandidates.filter((code) =>
     !completedCodes.has(code) && !unavailableCodes.has(code),
   );
-  const overdue = eligibleCodes.filter((code) => overdueCodes.has(code));
+  const overdue = eligibleCodes.filter((code) =>
+    overdueCodes.has(code) && !(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
+  );
   const noContact = eligibleCodes.filter((code) =>
     !overdueCodes.has(code)
     && (noContactCodes.has(code) || noPromiseFollowUpCodes.has(code))
     && !explicitDates.has(code),
   );
   const rescheduled = eligibleCodes.filter((code) =>
-    !overdueCodes.has(code)
-    && Boolean(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
+    Boolean(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
   );
-  return [...overdue, ...rescheduled, ...noContact];
+  return [...rescheduled, ...overdue, ...noContact];
 }
 
 export function buildDailyAgendaPriorityPlan(
@@ -699,16 +700,18 @@ export function buildDailyAgendaPriorityPlan(
     completedCodes: new Set<string>(),
     unavailableCodes: options.unavailableCodes,
   });
-  const activeOverdueCodes = activeCodes.filter((code) => overdueCodes.has(code));
+  const activeOverdueCodes = activeCodes.filter((code) =>
+    overdueCodes.has(code)
+    && !(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
+  );
   const activeRescheduledCodes = activeCodes.filter((code) =>
-    !overdueCodes.has(code)
-    && Boolean(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
+    Boolean(explicitDates.get(code) && explicitDates.get(code)! <= options.dateKey),
   );
   const codes = [...new Set([
-    ...completedOverdueCodes,
-    ...activeOverdueCodes,
     ...completedRescheduledCodes,
     ...activeRescheduledCodes,
+    ...completedOverdueCodes,
+    ...activeOverdueCodes,
   ])];
 
   return { codes, labelsByCode, overdueCodes };
@@ -827,7 +830,7 @@ export function getExplicitRescheduledCodesForDate(
 }
 
 /**
- * Builds one day's unique agenda. Overdue promises, due reschedules and the
+ * Builds one day's unique agenda. Due reschedules, overdue promises and the
  * highest mora come first. A client who is current — no mora and none of those
  * priorities — stays out, even with a verified balance. Paid, zero, unknown,
  * unassigned and same-day duplicates stay out too.
@@ -892,15 +895,15 @@ export function composeDailyAgenda<T extends DailyAgendaCompositionClient>(
       counts.excludedZeroOrUnknownBalance += 1;
       continue;
     }
-    const overduePromise = overduePromiseCodes.has(client.code);
-    const dueReschedule = !overduePromise && dueRescheduleCodes.has(client.code);
+    const dueReschedule = dueRescheduleCodes.has(client.code);
+    const overduePromise = !dueReschedule && overduePromiseCodes.has(client.code);
     if (overduePromise) counts.overduePromise += 1;
     else if (dueReschedule) counts.dueReschedule += 1;
     else counts.mora += 1;
     eligible.push({
       ...client,
       daysArrears,
-      rank: overduePromise ? 0 : dueReschedule ? 1 : 2,
+      rank: dueReschedule ? 0 : overduePromise ? 1 : 2,
     });
   }
 

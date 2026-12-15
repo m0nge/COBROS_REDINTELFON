@@ -312,7 +312,7 @@ test('late-month follow-up keeps an assigned unpaid promise even outside routine
   );
 });
 
-test('late-month agenda includes eligible clients without a successful contact, after overdue promises', () => {
+test('late-month agenda puts due reschedules before overdue promises and no-contact follow-ups', () => {
   assert.deepEqual(buildLateMonthFollowUpCodes(
     ['CL-ROUTINE', 'CL-NO-CONTACT', 'CL-OVERDUE', 'CL-RESCHEDULED', 'CL-HELD'],
     [],
@@ -325,10 +325,10 @@ test('late-month agenda includes eligible clients without a successful contact, 
       uncontactedCodes: ['CL-NO-CONTACT'],
       explicitDateByCode: new Map([['CL-RESCHEDULED', '2026-11-24']]),
     },
-  ), ['CL-OVERDUE', 'CL-RESCHEDULED', 'CL-NO-CONTACT']);
+  ), ['CL-RESCHEDULED', 'CL-OVERDUE', 'CL-NO-CONTACT']);
 });
 
-test('future daily agenda puts overdue promises before due reschedules and routine work', () => {
+test('future daily agenda puts due reschedules before overdue promises and routine work', () => {
   assert.deepEqual(buildDailyAgendaPriorityCodes(
     ['CL-ROUTINE', 'CL-RESCHEDULED', 'CL-OVERDUE', 'CL-COMPLETED', 'CL-HELD'],
     {
@@ -341,10 +341,26 @@ test('future daily agenda puts overdue promises before due reschedules and routi
       completedCodes: new Set(['CL-COMPLETED']),
       unavailableCodes: new Set(['CL-HELD']),
     },
-  ), ['CL-OVERDUE', 'CL-RESCHEDULED']);
+  ), ['CL-RESCHEDULED', 'CL-OVERDUE']);
 });
 
-test('daily priority puts overdue promises and due reschedules before uncontacted clients', () => {
+test('a due reprogramming outranks an overdue promise for the same client', () => {
+  assert.deepEqual(buildDailyAgendaPriorityCodes(
+    ['CL-OVERDUE', 'CL-RESCHEDULED', 'CL-BOTH'],
+    {
+      dateKey: '2026-11-25',
+      explicitDateByCode: new Map([
+        ['CL-RESCHEDULED', '2026-11-24'],
+        ['CL-BOTH', '2026-11-24'],
+      ]),
+      overdueUnpaidPromiseCodes: new Set(['CL-OVERDUE', 'CL-BOTH']),
+      completedCodes: new Set(),
+      unavailableCodes: new Set(),
+    },
+  ), ['CL-RESCHEDULED', 'CL-BOTH', 'CL-OVERDUE']);
+});
+
+test('daily priority puts due reschedules before overdue promises and uncontacted clients', () => {
   assert.deepEqual(buildDailyAgendaPriorityCodes(
     ['CL-ROUTINE', 'CL-RESCHEDULED', 'CL-NO-CONTACT', 'CL-OVERDUE', 'CL-FUTURE'],
     {
@@ -358,7 +374,7 @@ test('daily priority puts overdue promises and due reschedules before uncontacte
       completedCodes: new Set(),
       unavailableCodes: new Set(),
     },
-  ), ['CL-OVERDUE', 'CL-RESCHEDULED', 'CL-NO-CONTACT']);
+  ), ['CL-RESCHEDULED', 'CL-OVERDUE', 'CL-NO-CONTACT']);
 });
 
 test('daily priority plan promotes overdue promises and due reprogramming only', () => {
@@ -373,7 +389,7 @@ test('daily priority plan promotes overdue promises and due reprogramming only',
     },
   );
 
-  assert.deepEqual(plan.codes, ['CL-OVERDUE', 'CL-RESCHEDULED']);
+  assert.deepEqual(plan.codes, ['CL-RESCHEDULED', 'CL-OVERDUE']);
 });
 
 test('a no-promise attempt without a dated reprogramming does not jump ahead of mora', () => {
@@ -469,7 +485,7 @@ test('26 mora clients stay and 14 current balances do not fill the agenda', () =
 
   assert.equal(selected.length, 26);
   assert.equal(new Set(selected.map((client) => client.code)).size, 26);
-  assert.deepEqual(selected.slice(0, 2).map((client) => client.code), ['MORA01', 'MORA02']);
+  assert.deepEqual(selected.slice(0, 2).map((client) => client.code), ['MORA02', 'MORA01']);
   assert.deepEqual(
     selected.slice(2).map((client) => client.code),
     priority.slice(2).map((client) => client.code),
@@ -502,7 +518,7 @@ test('current (al día) clients never enter even if they had a prior promise or 
     unavailableCodes: [],
   });
 
-  assert.deepEqual(selected.map((client) => client.code), ['PROMESA-MORA', 'REPROG-MORA', 'MORA']);
+  assert.deepEqual(selected.map((client) => client.code), ['REPROG-MORA', 'PROMESA-MORA', 'MORA']);
   assert.equal(counts.positiveBalanceWithoutMora, 3);
   assert.equal(counts.shortfall, 37);
 });
