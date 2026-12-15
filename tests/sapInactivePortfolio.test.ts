@@ -183,6 +183,59 @@ test('restoreDailyAgendaSlotsFromSnapshot preserves Inactivo status on inactive 
   assert.equal(restored[2].client.status, 'Inactivo');
 });
 
+test('a future daily agenda fills the remaining target with lowest-mora inactive clients after active slots', () => {
+  const makeClient = (code: string, daysArrears: number, inactive = false) => ({
+    code,
+    name: code,
+    country: 'SV' as const,
+    totalDebt: 500,
+    debtVerified: true,
+    daysArrears,
+    moraRange: '0-30' as const,
+    state: 'Pendiente' as const,
+    priority: 'Normal' as const,
+    invoiceDate: '',
+    dueDate: '',
+    ...(inactive ? { isInactive: true, status: 'Inactivo', estatus: 'Inactivo' } : {}),
+  });
+  const activeSlots = Array.from({ length: 12 }, (_, index) => ({
+    client: makeClient(`ACTIVE-${index + 1}`, 20 + index),
+    scheduledDay: 15,
+    callRound: 1,
+    callRoundLabel: index === 0 ? 'Reprogramación programada' : '1ª Llamada',
+    turnNumber: index + 1,
+    timeSlot: '08:00 AM',
+  }));
+  const inactiveSlots = Array.from({ length: 35 }, (_, index) => ({
+    client: makeClient(`INACTIVE-${index + 1}`, 35 - index, true),
+    scheduledDay: 15,
+    callRound: 1,
+    callRoundLabel: 'Cartera inactiva (menor mora)',
+    turnNumber: index + 13,
+    timeSlot: '08:00 AM',
+  }));
+
+  const restored = restoreDailyAgendaSlotsFromSnapshot(
+    [],
+    [...activeSlots, ...inactiveSlots],
+    [],
+    15,
+    'SV',
+    { target: 40, completeToTarget: true },
+  );
+
+  assert.equal(restored.length, 40);
+  assert.deepEqual(
+    restored.slice(0, 12).map((slot) => slot.client.code),
+    activeSlots.map((slot) => slot.client.code),
+  );
+  assert.deepEqual(
+    restored.slice(12).map((slot) => slot.client.daysArrears),
+    Array.from({ length: 28 }, (_, index) => index + 1),
+  );
+  assert.ok(restored.slice(12).every((slot) => slot.client.isInactive === true));
+});
+
 test('mergeDailyReportRows prioritizes incoming active rows over unmanaged inactive filler rows', () => {
   const merged = mergeDailyReportRows(
     [

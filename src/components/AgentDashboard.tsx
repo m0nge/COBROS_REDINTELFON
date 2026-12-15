@@ -264,6 +264,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalatingCode, setEscalatingCode] = useState('');
   const [escalationMessage, setEscalationMessage] = useState('');
   const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
+  const [inactiveFillerDateKey, setInactiveFillerDateKey] = useState('');
   const [blockedOwnerInactiveCodes, setBlockedOwnerInactiveCodes] = useState<Set<string>>(() => new Set());
   const [inactiveFillerNote, setInactiveFillerNote] = useState('');
   useEffect(() => {
@@ -1427,7 +1428,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       if (!isBusinessDayOfMonth(selectedYear, selectedMonth - 1, d)) continue;
       const dateKey = toDateKey(selectedYear, selectedMonth, d);
       const plannedSlots = workloadSchedule[d] || [];
-      const inactivePlannedSlots: ScheduledCallSlot[] = (dateKey === todayKey && inactiveFillerClients.length > 0)
+      const inactivePlannedSlots: ScheduledCallSlot[] = (
+        dateKey === inactiveFillerDateKey && inactiveFillerClients.length > 0
+      )
         ? inactiveFillerClients.map((filler, index) => {
           const turnNumber = plannedSlots.length + index + 1;
           return {
@@ -1473,7 +1476,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           },
         )
         : plannedSlots;
-      if (dateKey === todayKey && savedRows.length === 0 && daySlots.length < dailyQuota && inactivePlannedSlots.length > 0) {
+      if (
+        dateKey === inactiveFillerDateKey
+        && savedRows.length === 0
+        && daySlots.length < dailyQuota
+        && inactivePlannedSlots.length > 0
+      ) {
         const existingCodes = new Set(daySlots.map((slot) => slot.client.code.trim().toUpperCase()));
         const appended = [...daySlots];
         for (const slot of inactivePlannedSlots) {
@@ -1504,40 +1512,79 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     agent.id,
     dailyQuota,
     todayKey,
+    inactiveFillerDateKey,
     inactiveFillerClients,
     blockedOwnerInactiveCodes,
   ]);
 
   useEffect(() => {
-    if (!monthlyStateLoaded || selectedMonthKey !== currentMonthKey) {
+    if (
+      !monthlyStateLoaded
+      || selectedMonthKey !== currentMonthKey
+      || selectedDayKey < todayKey
+    ) {
       setInactiveFillerClients([]);
+      setInactiveFillerDateKey('');
       setBlockedOwnerInactiveCodes(new Set());
+      setInactiveFillerNote('');
       return;
     }
-    const todayDayNumber = Number(todayKey.slice(8, 10));
-    const plannedTodaySlots = workloadSchedule[todayDayNumber] || [];
-    const missing = Math.max(0, dailyQuota - plannedTodaySlots.length);
+    if (inactiveFillerDateKey && inactiveFillerDateKey !== selectedDayKey) {
+      setInactiveFillerClients([]);
+      setInactiveFillerDateKey('');
+      setBlockedOwnerInactiveCodes(new Set());
+      setInactiveFillerNote('');
+    }
+    if (
+      !readOnly
+      && agent.role === 'agente'
+      && dailyAgendaSnapshotLoadedKey !== `${agent.id}:${selectedDayKey}`
+    ) return;
+
+    const selectedDayNumber = Number(selectedDayKey.slice(8, 10));
+    const plannedSelectedDaySlots = workloadSchedule[selectedDayNumber] || [];
+    const snapshotRows = dailyAgendaSnapshot.agentId === agent.id
+      && dailyAgendaSnapshot.dateKey === selectedDayKey
+      ? dailyAgendaSnapshot.rows.filter((row) => row.outsideAgenda !== true)
+      : [];
+    const assignedCodes = new Set([
+      ...plannedSelectedDaySlots.map((slot) => slot.client.code.trim().toUpperCase()),
+      ...snapshotRows.map((row) => String(row.clientCode || '').trim().toUpperCase()),
+    ].filter(Boolean));
+    const missing = Math.max(0, dailyQuota - assignedCodes.size);
     if (missing === 0) {
       setInactiveFillerClients([]);
+      setInactiveFillerDateKey(selectedDayKey);
       setBlockedOwnerInactiveCodes(new Set());
+      setInactiveFillerNote('');
       return;
     }
+    setInactiveFillerClients([]);
+    setInactiveFillerDateKey('');
+    setBlockedOwnerInactiveCodes(new Set());
+    setInactiveFillerNote('');
     let cancelled = false;
+    const unmanagedInactiveRows = snapshotRows.filter((row) =>
+      row.classification === 'unmanaged'
+      && String(row.callRoundLabel || '').toLowerCase().includes('inactiva'),
+    ).length;
+    const needed = Math.min(dailyQuota, missing + unmanagedInactiveRows);
     const excludeCodes = new Set<string>([
-      ...plannedTodaySlots.map((slot) => slot.client.code.trim().toUpperCase()),
+      ...assignedCodes,
       ...resolvedClientCodesThisMonth,
     ]);
     const params = new URLSearchParams({
       action: 'inactivos-relleno',
       pais: currentCountry,
       agente_id: agent.id,
-      faltantes: String(missing),
+      faltantes: String(needed),
       excluir: [...excludeCodes].slice(0, 250).join(','),
     });
     void authenticatedApiFetch(`/api/cartera?${params.toString()}`, { cache: 'no-store' })
       .then((response) => response.json().catch(() => ({})))
       .then((payload) => {
         if (cancelled) return;
+        setInactiveFillerDateKey(selectedDayKey);
         const blocked = Array.isArray(payload?.blockedOwnerCodes)
           ? new Set<string>(
               payload.blockedOwnerCodes
@@ -1579,6 +1626,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       .catch(() => {
         if (!cancelled) {
           setInactiveFillerClients([]);
+          setInactiveFillerDateKey(selectedDayKey);
           setInactiveFillerNote('No se pudo consultar la cartera de inactivos.');
         }
       });
@@ -1589,8 +1637,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     monthlyStateLoaded,
     selectedMonthKey,
     currentMonthKey,
+    selectedDayKey,
     todayKey,
+    dailyAgendaSnapshot,
+    dailyAgendaSnapshotLoadedKey,
     workloadSchedule,
+    readOnly,
+    agent.role,
     dailyQuota,
     currentCountry,
     resolvedClientCodesThisMonth,
@@ -2688,7 +2741,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 </h2>
               </div>
               <p className="text-xs text-slate-400 mt-1.5 max-w-3xl leading-relaxed">
-                Se programan {clientsPerDay} gestiones por cada día hábil, sin repetir clientes dentro del día. Se priorizan mora, reprogramaciones y promesas vencidas; los cupos restantes se completan con saldos pendientes verificados. Se excluyen saldos cero y clientes resueltos.
+                Se programan {clientsPerDay} gestiones por día hábil, sin repetir clientes. Primero van las reprogramaciones y promesas vencidas; después, la cartera activa. Los cupos restantes se completan con inactivos verificados de menor mora, solo cuando corresponden a este gestor.
               </p>
             </div>
 
@@ -2781,7 +2834,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                   {' '}· duplicados {selectedDayAgendaComposition.counts.excludedDuplicate}.
                 </span>
               )}
-              {inactiveFillerNote && selectedDayKey === todayKey && (
+              {inactiveFillerNote && inactiveFillerDateKey === selectedDayKey && (
                 <span className="mt-1 block text-amber-300/90">
                   {inactiveFillerNote}
                 </span>
