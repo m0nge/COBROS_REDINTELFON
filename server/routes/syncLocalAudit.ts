@@ -31,7 +31,7 @@ import {
   telegestionOutcome,
 } from '../../shared/telegestion.js';
 import {
-  sendMakeTelegestion,
+  sendMakeTelegestionWithResponseBudget,
   type MakeTelegestionInput,
   type MakeTelegestionResult,
 } from '../makeTelegestion.js';
@@ -934,7 +934,9 @@ export default async function handler(req: any, res: any) {
           escalationFailedCodes.push(record.clientCode);
         }
       }
-      const results = await Promise.all(pending.map((record) => sendMakeTelegestion(record.makeInput)));
+      const results = await Promise.all(pending.map((record) =>
+        sendMakeTelegestionWithResponseBudget(record.makeInput)
+      ));
       const failed = results.find((result) => result.status !== 'saved');
       makeSync = failed || { status: 'saved', httpStatus: results.at(-1)?.httpStatus };
     }

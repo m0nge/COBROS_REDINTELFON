@@ -18,7 +18,10 @@ import {
   isNewDateWithinCurrentManagementMonth,
   isValidFutureRescheduleDate,
 } from '../managementDates.js';
-import { buildMakeTelegestionPayload, sendMakeTelegestion } from '../makeTelegestion.js';
+import {
+  buildMakeTelegestionPayload,
+  sendMakeTelegestionWithResponseBudget,
+} from '../makeTelegestion.js';
 import {
   isKnownTelegestionTipification,
   telegestionOutcome,
@@ -459,7 +462,19 @@ export default async function handler(req: any, res: any) {
     const makeSync = alreadyDelivered
       ? { status: 'saved' as const }
       : payload
-        ? await sendMakeTelegestion(makeInput)
+        ? await sendMakeTelegestionWithResponseBudget(makeInput, async (result) => {
+            try {
+              await supabaseRestRequest(`bitacora_gestiones?id=eq.${recordId}`, {
+                method: 'PATCH',
+                headers: { Prefer: 'return=minimal' },
+                body: JSON.stringify({
+                  valores_dinamicos: { ...values, makeSyncStatus: result.status },
+                }),
+              }, context);
+            } catch {
+              // The next edit can retry the Make delivery if this status update is missed.
+            }
+          })
         : { status: 'failed' as const, reason: 'invalid_payload' as const };
     values.makeStartedAt = startedAt;
     values.makePayloadFingerprint = fingerprint;

@@ -39,7 +39,7 @@ export type MakeTelegestionPayload = {
 };
 
 export type MakeTelegestionResult = {
-  status: 'saved' | 'failed' | 'skipped';
+  status: 'saved' | 'failed' | 'skipped' | 'pending';
   httpStatus?: number;
   reason?: 'not_eligible' | 'missing_configuration' | 'invalid_payload' | 'request_failed';
 };
@@ -185,4 +185,31 @@ export async function sendMakeTelegestion(input: MakeTelegestionInput): Promise<
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function sendMakeTelegestionWithResponseBudget(
+  input: MakeTelegestionInput,
+  onBackgroundResult?: (result: MakeTelegestionResult) => Promise<void> | void,
+): Promise<MakeTelegestionResult> {
+  const delivery = sendMakeTelegestion(input);
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([
+    delivery,
+    new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), 500);
+    }),
+  ]);
+  if (timeoutId) clearTimeout(timeoutId);
+  if (result) return result;
+
+  void delivery.then(async (backgroundResult) => {
+    if (onBackgroundResult) {
+      await onBackgroundResult(backgroundResult);
+    } else if (backgroundResult.status === 'failed') {
+      console.warn('[telegestion] Background Make delivery failed.');
+    }
+  }).catch(() => {
+    console.warn('[telegestion] Background Make delivery follow-up failed.');
+  });
+  return { status: 'pending' };
 }
