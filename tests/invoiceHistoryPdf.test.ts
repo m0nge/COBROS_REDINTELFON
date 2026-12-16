@@ -30,6 +30,7 @@ test('builds a downloadable PDF containing all selected invoice rows and page br
 
   assert.match(pdf, /^%PDF-1\.4/);
   assert.match(pdf, /\/Type \/Pages \/Kids \[[^\]]+\] \/Count 2/);
+  assert.ok(pdf.includes('0.94 g 26 519 740 18 re f\n0 g\n0.65 G 0.5 w'));
   assert.match(pdf, /DOC-1/);
   assert.match(pdf, /DOC-35/);
   assert.ok(pdf.includes('Filtro: Pendientes \\(35 facturas\\)'));

@@ -102,7 +102,7 @@ const makePageHeader = (
 
   const tableTop = searchTerm ? 529 : 537;
   content += `0.94 g ${margin} ${tableTop - 18} ${pageWidth - margin * 2} 18 re f\n`;
-  content += '0.65 G 0.5 w\n';
+  content += '0 g\n0.65 G 0.5 w\n';
   content += `${margin} ${tableTop - 18} m ${pageWidth - margin} ${tableTop - 18} l S\n`;
   let x = margin;
   tableHeaders.forEach((header, index) => {
