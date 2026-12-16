@@ -3,6 +3,7 @@ import { getInvoices, summarizeSanPortfolioInvoices } from './paymentReconciliat
 import { supabaseRestRequest } from './supabaseAuth.js';
 import {
   getSapCobrosPortfolio,
+  mapExactSapPortfolioOwnerAssignments,
   mapAllSapPortfolioOwnerAssignments,
   type SapCountry,
   type SapPortfolioAgent,
@@ -133,6 +134,8 @@ export function parseInactiveSapPayload(
       || record.SlpName
       || record.Owner
       || record.owner
+      || record.cobro
+      || record.Cobro
       || '',
     ).trim();
     clients.push({
@@ -306,6 +309,39 @@ export function preferLatestInactiveHistoryOwners(
   }
 }
 
+export function applyAuthoritativeSapInactiveOwners(
+  ownersByCode: Map<string, Set<string>>,
+  inactiveClients: SapInactiveClient[],
+  activeAgents: SapPortfolioAgent[],
+  country: SapCountry,
+): Set<string> {
+  const authoritativeClients = inactiveClients.filter((client) =>
+    Boolean(client.codigocobros || client.gestor),
+  );
+  const authoritativeCodes = new Set(authoritativeClients.map((client) => client.code));
+  const assignmentsByCode = new Map<string, Set<string>>();
+
+  for (const assignment of mapExactSapPortfolioOwnerAssignments(
+    authoritativeClients.map((client) => ({
+      Codigo: client.code,
+      codigocobros: client.codigocobros || '',
+      gestor: client.gestor || '',
+    })),
+    activeAgents,
+    country,
+  )) {
+    const owners = assignmentsByCode.get(assignment.codigo_cliente) || new Set<string>();
+    owners.add(assignment.agente_id);
+    assignmentsByCode.set(assignment.codigo_cliente, owners);
+  }
+
+  for (const code of authoritativeCodes) {
+    ownersByCode.set(code, assignmentsByCode.get(code) || new Set<string>());
+  }
+
+  return authoritativeCodes;
+}
+
 async function loadInactiveOwnerAgentIdsByCode(
   country: SapCountry,
   inactiveClients: SapInactiveClient[],
@@ -374,6 +410,12 @@ async function loadInactiveOwnerAgentIdsByCode(
     const activeAgents: SapPortfolioAgent[] = Array.isArray(agentsResp.body)
       ? (agentsResp.body as SapPortfolioAgent[])
       : [];
+    const authoritativeOwnerCodes = applyAuthoritativeSapInactiveOwners(
+      ownersByCode,
+      inactiveClients,
+      activeAgents,
+      country,
+    );
     const activeAgentIds = new Set(
       activeAgents.map((agent) => String(agent.id || '').trim()).filter(Boolean),
     );
@@ -403,7 +445,7 @@ async function loadInactiveOwnerAgentIdsByCode(
       }
 
       const inactiveCodes = new Set(inactiveClients.map((client) => client.code));
-      const inactiveCodeList = [...inactiveCodes];
+      const inactiveCodeList = [...inactiveCodes].filter((code) => !authoritativeOwnerCodes.has(code));
       const historyChunks: string[][] = [];
       for (let index = 0; index < inactiveCodeList.length; index += OWNER_HISTORY_CHUNK_SIZE) {
         historyChunks.push(inactiveCodeList.slice(index, index + OWNER_HISTORY_CHUNK_SIZE));

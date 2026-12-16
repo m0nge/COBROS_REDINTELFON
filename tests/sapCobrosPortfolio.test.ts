@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  mapExactSapPortfolioOwnerAssignments,
   mapSapPortfolioAssignments,
   type SapCobrosClient,
   type SapPortfolioAgent,
@@ -25,6 +26,22 @@ test('maps SV cobros codes to the matching active agents', () => {
     { pais: 'SV', codigo_cliente: 'CL000002', agente_id: 'sv-2' },
     { pais: 'SV', codigo_cliente: 'CL003073', agente_id: 'sv-1' },
   ]);
+});
+
+test('exact SAP owner mapping does not use a prefix to assign a client to the wrong agent', () => {
+  const shortNameAgents: SapPortfolioAgent[] = [
+    { id: 'sv-mirna', name: 'MIRNA DALILA CASTILLO', email: 'mdcastillo@red.com.sv', country: 'SV', role: 'agente', status: 'activo' },
+    { id: 'sv-maria', name: 'MARIA CASTILLO', email: 'mcastillo@red.com.sv', country: 'SV', role: 'agente', status: 'activo' },
+  ];
+
+  assert.deepEqual(
+    mapExactSapPortfolioOwnerAssignments(
+      [{ Codigo: 'CL000001', cobro: 'MIRNA DALILA CASTILLO' }],
+      shortNameAgents,
+      'SV',
+    ),
+    [{ pais: 'SV', codigo_cliente: 'CL000001', agente_id: 'sv-mirna' }],
+  );
 });
 
 test('maps GT names and a shared owner while leaving blank owners unassigned', () => {

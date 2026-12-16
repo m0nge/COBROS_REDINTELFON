@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   clearSapInactivePortfolioCache,
+  applyAuthoritativeSapInactiveOwners,
   filterInactiveCandidatesForAgent,
   parseInactiveSapPayload,
   preferLatestInactiveHistoryOwners,
@@ -48,6 +49,16 @@ test('parseInactiveSapPayload normalizes CardCode, CardName, and INACTIVO status
       country: 'SV',
     },
   ]);
+});
+
+test('parseInactiveSapPayload reads the official cobro owner field from SAP', () => {
+  const parsed = parseInactiveSapPayload([{
+    CardCode: 'CL000005',
+    CardName: 'CLIENTE INACTIVO',
+    cobro: 'MIRNA DALILA CASTILLO',
+  }], 'SV');
+
+  assert.equal(parsed[0]?.gestor, 'MIRNA DALILA CASTILLO');
 });
 
 test('sortInactiveFillersByLowestMora picks 30-day mora before 365-day mora and excludes 0-day current clients', () => {
@@ -483,6 +494,47 @@ test('latest active-agent management overrides stale inactive ownership and bloc
   assert.deepEqual(forNelson.allowedCandidates.map((client) => client.code), ['CL-NELSON']);
   assert.deepEqual(forMirna.blockedOwnerCodes, ['CL-NELSON', 'CL-CONFLICT']);
   assert.deepEqual(forNelson.blockedOwnerCodes, ['CL-HECTOR', 'CL-CONFLICT']);
+});
+
+test('official inactive SAP owners override stale assignments and management history', () => {
+  const clients = parseInactiveSapPayload([
+    { CardCode: 'CL-MIRNA', CardName: 'CLIENTE MIRNA', cobro: 'MIRNA DALILA CASTILLO' },
+    { CardCode: 'CL-NELSON', CardName: 'CLIENTE NELSON', cobro: 'NELSON BARAHONA' },
+    { CardCode: 'CL-UNKNOWN', CardName: 'CLIENTE SIN DUEÑO', cobro: 'GESTOR DESCONOCIDO' },
+  ], 'SV');
+  const owners = new Map<string, Set<string>>([
+    ['CL-MIRNA', new Set(['agent-nelson'])],
+    ['CL-NELSON', new Set(['agent-mirna'])],
+    ['CL-UNKNOWN', new Set(['agent-mirna'])],
+  ]);
+  const agents = [
+    { id: 'agent-mirna', nombre: 'Mirna Dalila Castillo', email: 'mdcastillo@red.com.sv', pais: 'SV', rol: 'agente', estado: 'activo' },
+    { id: 'agent-nelson', nombre: 'Nelson Barahona', email: 'nbarahona@red.com.sv', pais: 'SV', rol: 'agente', estado: 'activo' },
+  ];
+
+  const authoritativeCodes = applyAuthoritativeSapInactiveOwners(owners, clients, agents, 'SV');
+  preferLatestInactiveHistoryOwners(
+    owners,
+    [
+      { agente_id: 'agent-nelson', clientes: { codigo: 'CL-MIRNA' } },
+      { agente_id: 'agent-mirna', clientes: { codigo: 'CL-NELSON' } },
+    ],
+    new Set(clients.map((client) => client.code)),
+    new Set(agents.map((agent) => agent.id)),
+    authoritativeCodes,
+  );
+
+  assert.deepEqual([...owners.get('CL-MIRNA') || []], ['agent-mirna']);
+  assert.deepEqual([...owners.get('CL-NELSON') || []], ['agent-nelson']);
+  assert.deepEqual([...owners.get('CL-UNKNOWN') || []], []);
+  assert.deepEqual(
+    filterInactiveCandidatesForAgent(clients, owners, 'agent-mirna').allowedCandidates.map((client) => client.code),
+    ['CL-MIRNA'],
+  );
+  assert.deepEqual(
+    filterInactiveCandidatesForAgent(clients, owners, 'agent-nelson').allowedCandidates.map((client) => client.code),
+    ['CL-NELSON'],
+  );
 });
 
 test('inactive filler selection returns while SAN verification runs and exposes completed results on retry', async () => {
