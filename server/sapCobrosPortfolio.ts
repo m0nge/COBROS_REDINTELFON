@@ -94,6 +94,8 @@ function ownerIdentities(client: SapCobrosClient): string[] {
   return [
     client.codigocobros,
     client.gestor,
+    client.cobro,
+    client.Cobro,
     client.Cobros,
     client.cobros,
     client.Gestor,
@@ -152,6 +154,73 @@ export function mapSapPortfolioAssignments(
           agente_id: cleanText(agent.id),
         });
       }
+    }
+  }
+
+  return assignments;
+}
+
+export function mapExactSapPortfolioOwnerAssignments(
+  clients: SapCobrosClient[],
+  agents: SapPortfolioAgent[],
+  country: SapCountry,
+): SapPortfolioAssignment[] {
+  const activeAgents = agents.filter((agent) =>
+    String(agent.country || agent.pais || '').trim().toUpperCase() === country
+    && isActiveAgent(agent)
+    && cleanText(agent.id),
+  );
+  const assignments: SapPortfolioAssignment[] = [];
+
+  for (const client of clients) {
+    const clientCode = getSapClientCode(client);
+    if (!clientCode) continue;
+    const owners = [
+      client.codigocobros,
+      client.CodigoCobros,
+      client.CodCobros,
+      client.codCobros,
+      client.U_Cobros,
+      client.u_cobros,
+      client.Cobros,
+      client.cobros,
+      client.cobro,
+      client.Cobro,
+      client.gestor,
+      client.Gestor,
+      client.Agente,
+      client.agente,
+      client.Cobrador,
+      client.cobrador,
+      client.SlpName,
+      client.Owner,
+      client.owner,
+    ]
+      .flatMap((value) => cleanText(value).split(/[;/|,]+/))
+      .map(normalizedIdentity)
+      .filter(Boolean);
+    if (owners.length === 0) continue;
+
+    const canonicalMatches = activeAgents.filter((agent) => {
+      const canonicalIdentities = [
+        agent.name || agent.nombre,
+        cleanText(agent.email).split('@')[0],
+      ].map(normalizedIdentity).filter(Boolean);
+      return owners.some((owner) => canonicalIdentities.includes(owner));
+    });
+    const matches = canonicalMatches.length > 0
+      ? canonicalMatches
+      : activeAgents.filter((agent) => {
+        const aliases = agentIdentities(agent);
+        return owners.some((owner) => aliases.includes(owner));
+      });
+
+    for (const agent of matches) {
+      assignments.push({
+        pais: country,
+        codigo_cliente: clientCode,
+        agente_id: cleanText(agent.id),
+      });
     }
   }
 
