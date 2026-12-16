@@ -21,6 +21,7 @@ export const FacturasModal: React.FC<FacturasModalProps> = ({
 }) => {
   const [activeFilter, setActiveFilter] = useState<'pendientes' | 'mes' | 'pagadas' | 'todas'>(initialFilter);
   const [searchTerm, setSearchTerm] = useState('');
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const formatSanCurrency = (value: number) => {
     const locale = country === 'GT' ? 'es-GT' : 'en-US';
     const symbol = country === 'GT' ? 'Q' : '$';
@@ -117,52 +118,60 @@ export const FacturasModal: React.FC<FacturasModalProps> = ({
   const totalPendientesGlobal = invoices
     .reduce((total, invoice) => total + (getOutstanding(invoice) ?? 0), 0);
 
-  const downloadPdf = () => {
-    const filterLabels = {
-      pendientes: 'Pendientes',
-      pagadas: 'Pagadas',
-      mes: 'Mes actual',
-      todas: 'Todas',
-    };
-    const pdf = buildInvoiceHistoryPdf({
-      title: getTitle(),
-      filterLabel: filterLabels[activeFilter],
-      searchTerm: searchTerm.trim(),
-      generatedAt: new Intl.DateTimeFormat('es-SV', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
+  const downloadPdf = async () => {
+    setIsDownloadingPdf(true);
+    try {
+      const logoResponse = await fetch('/red_logo.jpg');
+      const logoJpeg = new Uint8Array(await logoResponse.arrayBuffer());
+      const filterLabels = {
+        pendientes: 'Pendientes',
+        pagadas: 'Pagadas',
+        mes: 'Mes actual',
+        todas: 'Todas',
+      };
+      const pdf = buildInvoiceHistoryPdf({
+        logoJpeg,
+        title: getTitle(),
+        filterLabel: filterLabels[activeFilter],
+        searchTerm: searchTerm.trim(),
+        generatedAt: new Intl.DateTimeFormat('es-SV', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+          timeZone: 'America/El_Salvador',
+        }).format(new Date()),
+        rows: filteredInvoices.map((invoice) => ({
+          document: invoice.numdoc || invoice.DocEntry || '-',
+          type: invoice.tipodoc || 'CCF',
+          issued: invoice.fechaEmision || '-',
+          due: invoice.fechavence || '-',
+          total: formatSanCurrency(parseFloat(invoice.valordoc) || 0),
+          tax: formatSanCurrency(parseFloat(invoice.VatSum) || 0),
+          net: formatSanCurrency(parseFloat(invoice.valorneto) || 0),
+          payment: formatSanCurrency(parseFloat(invoice.pago) || 0),
+          paymentDate: invoice.Fecha_aplica_pago ? invoice.Fecha_aplica_pago.split(' ')[0] : '-',
+          status: (invoice.estado || '').toUpperCase() === 'PAGADO' ? 'PAGADO' : 'PENDIENTE',
+          control: invoice.num_control || invoice.Codgen || '-',
+        })),
+        totalFiltered: formatSanCurrency(totalFiltered),
+        totalPendingGlobal: formatSanCurrency(totalPendientesGlobal),
+      });
+      const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+      const link = document.createElement('a');
+      link.href = url;
+      const fileDate = new Intl.DateTimeFormat('en-CA', {
         timeZone: 'America/El_Salvador',
-      }).format(new Date()),
-      rows: filteredInvoices.map((invoice) => ({
-        document: invoice.numdoc || invoice.DocEntry || '-',
-        type: invoice.tipodoc || 'CCF',
-        issued: invoice.fechaEmision || '-',
-        due: invoice.fechavence || '-',
-        total: formatSanCurrency(parseFloat(invoice.valordoc) || 0),
-        tax: formatSanCurrency(parseFloat(invoice.VatSum) || 0),
-        net: formatSanCurrency(parseFloat(invoice.valorneto) || 0),
-        payment: formatSanCurrency(parseFloat(invoice.pago) || 0),
-        paymentDate: invoice.Fecha_aplica_pago ? invoice.Fecha_aplica_pago.split(' ')[0] : '-',
-        status: (invoice.estado || '').toUpperCase() === 'PAGADO' ? 'PAGADO' : 'PENDIENTE',
-        control: invoice.num_control || invoice.Codgen || '-',
-      })),
-      totalFiltered: formatSanCurrency(totalFiltered),
-      totalPendingGlobal: formatSanCurrency(totalPendientesGlobal),
-    });
-    const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
-    const link = document.createElement('a');
-    link.href = url;
-    const fileDate = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/El_Salvador',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-    link.download = `facturas-${activeFilter}-${fileDate}.pdf`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+      link.download = `facturas-${activeFilter}-${fileDate}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
   return (
@@ -265,13 +274,13 @@ export const FacturasModal: React.FC<FacturasModalProps> = ({
             <button
               type="button"
               onClick={downloadPdf}
-              disabled={filteredInvoices.length === 0}
+              disabled={filteredInvoices.length === 0 || isDownloadingPdf}
               className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               title="Descargar todas las filas visibles en PDF"
               aria-label="Descargar tabla de facturas en PDF"
             >
               <Download className="h-3.5 w-3.5" />
-              Descargar PDF
+              {isDownloadingPdf ? 'Preparando PDF…' : 'Descargar PDF'}
             </button>
           </div>
         </div>

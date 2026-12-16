@@ -13,6 +13,7 @@ export interface InvoiceHistoryPdfRow {
 }
 
 interface InvoiceHistoryPdfOptions {
+  logoJpeg: Uint8Array;
   title: string;
   filterLabel: string;
   searchTerm: string;
@@ -28,7 +29,7 @@ const margin = 26;
 const tableWidths = [55, 39, 50, 50, 53, 44, 53, 54, 48, 54, 240];
 const tableHeaders = ['DOC.', 'TIPO', 'EMISIÓN', 'VENCE', 'TOTAL', 'IVA', 'NETO', 'PAGO', 'F. PAGO', 'ESTADO', 'CONTROL DTE'];
 const fontSize = 5.8;
-const rowFontSize = 5.6;
+const rowFontSize = 6.2;
 
 const winAnsiSpecialCharacters: Record<number, number> = {
   0x20ac: 0x80,
@@ -88,6 +89,25 @@ const wrapText = (value: string, width: number): string[] => {
 const drawText = (x: number, y: number, text: string, size = fontSize): string =>
   `BT /F1 ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${encodePdfText(text)}) Tj ET\n`;
 
+const drawLogo = (): string => {
+  const size = 38;
+  const x = pageWidth - margin - size;
+  const y = 554;
+  const radius = size / 2;
+  const handle = radius * 0.55228475;
+  const centerX = x + radius;
+  const centerY = y + radius;
+  return [
+    'q ',
+    `${centerX + radius} ${centerY} m `,
+    `${centerX + radius} ${centerY + handle} ${centerX + handle} ${centerY + radius} ${centerX} ${centerY + radius} c `,
+    `${centerX - handle} ${centerY + radius} ${centerX - radius} ${centerY + handle} ${centerX - radius} ${centerY} c `,
+    `${centerX - radius} ${centerY - handle} ${centerX - handle} ${centerY - radius} ${centerX} ${centerY - radius} c `,
+    `${centerX + handle} ${centerY - radius} ${centerX + radius} ${centerY - handle} ${centerX + radius} ${centerY} c h W n `,
+    `${size} 0 0 ${size} ${x} ${y} cm /Logo Do Q\n`,
+  ].join('');
+};
+
 const makePageHeader = (
   title: string,
   filterLabel: string,
@@ -95,38 +115,49 @@ const makePageHeader = (
   generatedAt: string,
 ): string => {
   let content = '';
-  content += drawText(margin, 581, title, 12);
-  content += drawText(margin, 566, `Filtro: ${filterLabel}`, 7);
-  content += drawText(margin, 554, `Generado: ${generatedAt}`, 7);
-  if (searchTerm) content += drawText(margin, 542, `Búsqueda: ${searchTerm}`, 7);
+  content += '0.08 0.16 0.28 rg\n';
+  content += drawText(margin, 581, title, 14);
+  content += '0.28 0.32 0.39 rg\n';
+  content += drawText(margin, 564, `Filtro: ${filterLabel}`, 7);
+  content += drawText(margin, 552, `Generado: ${generatedAt}`, 7);
+  if (searchTerm) content += drawText(margin, 540, `Búsqueda: ${searchTerm}`, 7);
+  content += drawLogo();
 
-  const tableTop = searchTerm ? 529 : 537;
-  content += `0.94 g ${margin} ${tableTop - 18} ${pageWidth - margin * 2} 18 re f\n`;
-  content += '0 g\n0.65 G 0.5 w\n';
+  const tableTop = searchTerm ? 526 : 534;
+  content += `0.08 0.16 0.28 rg ${margin} ${tableTop - 18} ${pageWidth - margin * 2} 18 re f\n`;
+  content += '1 g\n0.65 G 0.5 w\n';
   content += `${margin} ${tableTop - 18} m ${pageWidth - margin} ${tableTop - 18} l S\n`;
   let x = margin;
   tableHeaders.forEach((header, index) => {
-    content += drawText(x + 3, tableTop - 12, header, 5.4);
+    content += drawText(x + 3, tableTop - 12, header, 6);
     x += tableWidths[index];
     content += `${x} ${tableTop} m ${x} ${tableTop - 18} l S\n`;
   });
   return content;
 };
 
-const makePdf = (pages: string[][]): ArrayBuffer => {
+const makePdf = (pages: string[][], logoJpeg: Uint8Array): ArrayBuffer => {
   const objects: string[] = [];
   objects.push('<< /Type /Catalog /Pages 2 0 R >>');
-  const pageReferences = pages.map((_, index) => `${4 + index * 2} 0 R`).join(' ');
+  const firstPageObject = 5;
+  const pageReferences = pages.map((_, index) => `${firstPageObject + index * 2} 0 R`).join(' ');
   objects.push(`<< /Type /Pages /Kids [${pageReferences}] /Count ${pages.length} >>`);
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  const logoHex = Array.from(logoJpeg, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  objects.push(
+    `<< /Type /XObject /Subtype /Image /Width 1024 /Height 1024 /ColorSpace /DeviceRGB ` +
+    `/BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length ${logoHex.length + 1} >>\n` +
+    `stream\n${logoHex}>\nendstream`,
+  );
 
   pages.forEach((commands, index) => {
-    const pageObject = 4 + index * 2;
+    const pageObject = firstPageObject + index * 2;
     const streamObject = pageObject + 1;
     const stream = commands.join('');
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] ` +
-      `/Resources << /Font << /F1 3 0 R >> >> /Contents ${streamObject} 0 R >>`,
+      `/Resources << /Font << /F1 3 0 R >> /XObject << /Logo 4 0 R >> >> ` +
+      `/Contents ${streamObject} 0 R >>`,
     );
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}endstream`);
   });
@@ -151,9 +182,10 @@ const makePdf = (pages: string[][]): ArrayBuffer => {
 
 export const buildInvoiceHistoryPdf = (options: InvoiceHistoryPdfOptions): ArrayBuffer => {
   const pages: string[][] = [[]];
-  const getTableTop = () => options.searchTerm ? 529 : 537;
+  const getTableTop = () => options.searchTerm ? 526 : 534;
   let pageIndex = 0;
   let rowTop = getTableTop() - 18;
+  let rowIndex = 0;
 
   options.rows.forEach((row) => {
     const values = [
@@ -177,19 +209,42 @@ export const buildInvoiceHistoryPdf = (options: InvoiceHistoryPdfOptions): Array
       rowTop = getTableTop() - 18;
     }
 
+    const rowBottom = rowTop - rowHeight;
+    pages[pageIndex].push(
+      `${rowIndex % 2 === 0 ? '1 g' : '0.97 g'} ${margin} ${rowBottom} ${pageWidth - margin * 2} ${rowHeight} re f\n`,
+      '0.12 0.16 0.22 rg\n',
+    );
     let x = margin;
     linesByCell.forEach((lines, columnIndex) => {
-      lines.forEach((line, lineIndex) => {
-        pages[pageIndex].push(drawText(x + 3, rowTop - 10 - lineIndex * 7, line, rowFontSize));
-      });
+      if (columnIndex === 9) {
+        const isPaid = row.status.toUpperCase() === 'PAGADO';
+        const badgeFill = isPaid ? '0.86 0.96 0.91' : '0.99 0.89 0.89';
+        const badgeText = isPaid ? '0.05 0.43 0.27' : '0.66 0.12 0.16';
+        const badgeWidth = Math.min(tableWidths[columnIndex] - 6, lines[0].length * 3.6 + 8);
+        const badgeY = rowBottom + (rowHeight - 11) / 2;
+        pages[pageIndex].push(
+          `${badgeFill} rg ${x + 3} ${badgeY} ${badgeWidth} 11 re f\n`,
+          `${badgeText} rg\n`,
+          drawText(x + 7, badgeY + 3, lines[0], 5.6),
+          '0.12 0.16 0.22 rg\n',
+        );
+      } else {
+        lines.forEach((line, lineIndex) => {
+          pages[pageIndex].push(drawText(x + 3, rowTop - 10 - lineIndex * 7, line, rowFontSize));
+        });
+      }
       x += tableWidths[columnIndex];
     });
     rowTop -= rowHeight;
     pages[pageIndex].push(`0.86 G 0.35 w ${margin} ${rowTop} m ${pageWidth - margin} ${rowTop} l S\n`);
+    rowIndex += 1;
   });
 
   if (options.rows.length === 0) {
-    pages[0].push(drawText(margin + 4, rowTop - 12, 'No hay facturas para los filtros seleccionados.', 8));
+    pages[0].push(
+      '0.12 0.16 0.22 rg\n',
+      drawText(margin + 4, rowTop - 12, 'No hay facturas para los filtros seleccionados.', 8),
+    );
   }
 
   const totalPages = pages.length;
@@ -202,11 +257,14 @@ export const buildInvoiceHistoryPdf = (options: InvoiceHistoryPdfOptions): Array
     );
     commands.unshift(header);
     if (index === totalPages - 1) {
-      commands.push(drawText(margin, 32, `Total en lista: ${options.totalFiltered}`, 7));
-      commands.push(drawText(margin + 225, 32, `Saldo pendiente global: ${options.totalPendingGlobal}`, 7));
+      commands.push(`0.95 g ${margin} 26 ${pageWidth - margin * 2} 20 re f\n0.08 0.16 0.28 rg\n`);
+      commands.push(drawText(margin + 8, 33, `Total en lista: ${options.totalFiltered}`, 7));
+      commands.push('0.66 0.12 0.16 rg\n');
+      commands.push(drawText(margin + 225, 33, `Saldo pendiente global: ${options.totalPendingGlobal}`, 7));
     }
+    commands.push('0.32 0.36 0.43 rg\n');
     commands.push(drawText(pageWidth - margin - 55, 20, `Página ${index + 1} de ${totalPages}`, 7));
   });
 
-  return makePdf(pages);
+  return makePdf(pages, options.logoJpeg);
 };
