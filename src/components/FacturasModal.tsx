@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { X, Search, FileDown, ExternalLink, Filter } from 'lucide-react';
+import { X, Search, FileDown, ExternalLink, Download } from 'lucide-react';
 import { SanInvoice } from '../types';
 import type { Country } from '../types';
+import { buildInvoiceHistoryPdf } from '../utils/invoiceHistoryPdf';
 
 interface FacturasModalProps {
   isOpen: boolean;
@@ -116,6 +117,54 @@ export const FacturasModal: React.FC<FacturasModalProps> = ({
   const totalPendientesGlobal = invoices
     .reduce((total, invoice) => total + (getOutstanding(invoice) ?? 0), 0);
 
+  const downloadPdf = () => {
+    const filterLabels = {
+      pendientes: 'Pendientes',
+      pagadas: 'Pagadas',
+      mes: 'Mes actual',
+      todas: 'Todas',
+    };
+    const pdf = buildInvoiceHistoryPdf({
+      title: getTitle(),
+      filterLabel: filterLabels[activeFilter],
+      searchTerm: searchTerm.trim(),
+      generatedAt: new Intl.DateTimeFormat('es-SV', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'America/El_Salvador',
+      }).format(new Date()),
+      rows: filteredInvoices.map((invoice) => ({
+        document: invoice.numdoc || invoice.DocEntry || '-',
+        type: invoice.tipodoc || 'CCF',
+        issued: invoice.fechaEmision || '-',
+        due: invoice.fechavence || '-',
+        total: formatSanCurrency(parseFloat(invoice.valordoc) || 0),
+        tax: formatSanCurrency(parseFloat(invoice.VatSum) || 0),
+        net: formatSanCurrency(parseFloat(invoice.valorneto) || 0),
+        payment: formatSanCurrency(parseFloat(invoice.pago) || 0),
+        paymentDate: invoice.Fecha_aplica_pago ? invoice.Fecha_aplica_pago.split(' ')[0] : '-',
+        status: (invoice.estado || '').toUpperCase() === 'PAGADO' ? 'PAGADO' : 'PENDIENTE',
+        control: invoice.num_control || invoice.Codgen || '-',
+      })),
+      totalFiltered: formatSanCurrency(totalFiltered),
+      totalPendingGlobal: formatSanCurrency(totalPendientesGlobal),
+    });
+    const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+    const link = document.createElement('a');
+    link.href = url;
+    const fileDate = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/El_Salvador',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    link.download = `facturas-${activeFilter}-${fileDate}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-sm animate-fade-in">
       <div
@@ -198,8 +247,8 @@ export const FacturasModal: React.FC<FacturasModalProps> = ({
         </div>
 
         {/* Search bar inside modal */}
-        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-sm">
+        <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="relative w-full sm:flex-1 sm:max-w-sm">
             <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -209,9 +258,22 @@ export const FacturasModal: React.FC<FacturasModalProps> = ({
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-1 focus:ring-blue-500"
             />
           </div>
-          <span className="text-[11px] text-slate-500 font-mono">
-            {filteredInvoices.length} mostradas de {invoices.length} totales
-          </span>
+          <div className="flex items-center justify-between gap-3 sm:justify-end">
+            <span className="text-[11px] text-slate-500 font-mono whitespace-nowrap">
+              {filteredInvoices.length} mostradas de {invoices.length} totales
+            </span>
+            <button
+              type="button"
+              onClick={downloadPdf}
+              disabled={filteredInvoices.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              title="Descargar todas las filas visibles en PDF"
+              aria-label="Descargar tabla de facturas en PDF"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Descargar PDF
+            </button>
+          </div>
         </div>
 
         {/* Modal Body: Invoices Table with Horizontal Scroll */}
