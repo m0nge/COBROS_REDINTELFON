@@ -11,6 +11,7 @@ async function runSync(
   clientAssigned = true,
   firstInsertFailure?: 'before-commit' | 'after-commit',
   scheduledForDateOverride?: string,
+  recordOverrides: Record<string, unknown> = {},
 ) {
   clearSapCobrosPortfolioCache();
   const originalFetch = globalThis.fetch;
@@ -181,7 +182,11 @@ async function runSync(
             correo1: 'client@example.invalid',
             correo2: null,
             contactPhone: '70000000',
+            ...((recordOverrides.dynamicValues as Record<string, unknown>) || {}),
           },
+          ...Object.fromEntries(
+            Object.entries(recordOverrides).filter(([key]) => key !== 'dynamicValues'),
+          ),
         }],
       },
     }, response);
@@ -396,51 +401,96 @@ test('saves a general portfolio follow-up before an existing reschedule date', a
   assert.equal(makeBodies.length, 1);
 });
 
-test('keeps the daily duplicate guard for normal agenda managements', async () => {
+test('allows a newer promise on live agenda to supersede an earlier same-day management', async () => {
   const { response, insertedRows, makeBodies } = await runSync('live', [existingManagement()]);
 
-  assert.equal(response.statusCode, 409);
-  assert.equal(response.body?.error, 'CLIENT_ALREADY_MANAGED_FOR_DATE');
-  assert.equal(insertedRows.length, 0);
-  assert.equal(makeBodies.length, 0);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(makeBodies.length, 1);
 });
 
-test('keeps the same-day guard for legacy rows without a scheduled date', async () => {
-  const existing = existingManagement({
-    valores_dinamicos: { localAuditId: 'audit-existing', estado: 'Contactado' },
-  });
-  const { response, insertedRows, makeBodies } = await runSync('live', [existing]);
-
-  assert.equal(response.statusCode, 409);
-  assert.equal(response.body?.error, 'CLIENT_ALREADY_MANAGED_FOR_DATE');
-  assert.equal(insertedRows.length, 0);
-  assert.equal(makeBodies.length, 0);
-});
-
-test('does not block another agenda date because the client was managed today for a different date', async () => {
+test('allows saving a broken promise or same-day reschedule over an earlier management', async () => {
   const today = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/El_Salvador',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).format(new Date());
-  const otherScheduleDate = `${today.slice(0, 8)}${today.slice(8) === '01' ? '02' : '01'}`;
-  const { response, insertedRows, makeBodies, requests } = await runSync(
+  const { response, insertedRows, makeBodies } = await runSync(
     'live',
-    [existingManagement()],
+    [existingManagement({ acuerdo: 'Promesa de Pago', contacto_exitoso: 'Si' })],
     200,
     'agente',
     true,
     undefined,
-    otherScheduleDate,
+    today,
+    {
+      agreement: 'Sin Acuerdo',
+      deadlineDate: undefined,
+      committedAmount: 0,
+      status: 'Reprogramado',
+      dynamicValues: {
+        sanTipificationCode: '201',
+        rescheduleDate: today,
+      },
+    },
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(insertedRows[0].valores_dinamicos.rescheduleDate, today);
+  assert.equal(makeBodies.length, 1);
+});
+
+test('allows saving a no-contact phone reprogramming without selecting a PBX call', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const { response, insertedRows, makeBodies } = await runSync(
+    'live',
+    [],
+    200,
+    'agente',
+    true,
+    undefined,
+    today,
+    {
+      channel: 'Llamada',
+      contactSuccess: 'No',
+      agreement: 'Sin Acuerdo',
+      deadlineDate: undefined,
+      committedAmount: 0,
+      status: 'Reprogramado',
+      dynamicValues: {
+        contactChannel: 'Llamada',
+        sanTipificationCode: '100',
+        gestionado: 'S',
+        rescheduleDate: today,
+      },
+    },
   );
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body?.importedCount, 1);
   assert.equal(insertedRows.length, 1);
   assert.equal(makeBodies.length, 1);
-  assert.equal(
-    requests.some((request) => new URL(request.url).searchParams.has('and')),
-    false,
-  );
+});
+
+test('treats a retried submission with the same localAuditId as already stored without duplicating', async () => {
+  const { response, insertedRows, makeBodies } = await runSync('live', [
+    existingManagement({
+      valores_dinamicos: { localAuditId: 'audit-live', estado: 'Contactado' },
+    }),
+  ]);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 0);
+  assert.equal(response.body?.alreadyPresentCount, 1);
+  assert.equal(insertedRows.length, 0);
+  assert.equal(makeBodies.length, 0);
 });
