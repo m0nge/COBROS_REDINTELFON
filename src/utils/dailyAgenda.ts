@@ -317,7 +317,7 @@ export function buildPromiseUnavailableCodes(
     const existing = latestByClient.get(code);
     const recordTime = Date.parse(String(record.timestamp || '')) || 0;
     const existingTime = Date.parse(String(existing?.timestamp || '')) || 0;
-    if (!existing || recordTime > existingTime) latestByClient.set(code, record);
+    if (!existing || recordTime >= existingTime) latestByClient.set(code, record);
   }
 
   const unavailableCodes = new Set<string>();

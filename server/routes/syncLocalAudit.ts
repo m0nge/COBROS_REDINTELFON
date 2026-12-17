@@ -591,8 +591,12 @@ export default async function handler(req: any, res: any) {
       const submittedPbxCall = values.pbxCall && typeof values.pbxCall === 'object'
         ? values.pbxCall as Record<string, unknown>
         : {};
-      if (!isLocalStorageSync && channel === 'Llamada') {
-        const uniqueId = text(submittedPbxCall.uniqueId);
+      const submittedPbxUniqueId = text(submittedPbxCall.uniqueId);
+      const shouldVerifyPbxCall = !isLocalStorageSync
+        && channel === 'Llamada'
+        && (contactSuccess === 'Si' || Boolean(submittedPbxUniqueId));
+      if (shouldVerifyPbxCall) {
+        const uniqueId = submittedPbxUniqueId;
         const searchedPhone = text(submittedPbxCall.searchedPhone);
         if (!uniqueId || searchedPhone.replace(/\D/g, '').length < 8) {
           throw new ApiAuthError(
@@ -809,7 +813,6 @@ export default async function handler(req: any, res: any) {
       context,
     );
     const codeById = new Map([...clientIdByCode.entries()].map(([code, id]) => [id, code]));
-    const todayDate = dateKey(new Date());
     const pending: PreparedRecord[] = [];
     let alreadyPresentCount = 0;
     const pendingClientDates = new Set<string>();
@@ -825,24 +828,6 @@ export default async function handler(req: any, res: any) {
               409,
               'CLIENT_ALREADY_MANAGED_FOR_DATE',
             );
-          }
-          if (!isGeneralPortfolioManagement) {
-            const existingClientDateRows = await findClientDateManagement(
-              record.clientId,
-              record.scheduledForDate,
-              todayDate,
-              context,
-            );
-            if (
-              existingClientDateRows.length > 0
-              && !canSupersedeExistingPromise(record, existingClientDateRows, todayDate)
-            ) {
-              throw new ApiAuthError(
-                `El cliente ${record.clientCode} ya tiene una gestión registrada para el ${record.scheduledForDate}. Abre la gestión existente; no se guardó otra.`,
-                409,
-                'CLIENT_ALREADY_MANAGED_FOR_DATE',
-              );
-            }
           }
           pendingClientDates.add(clientDateKey);
         }

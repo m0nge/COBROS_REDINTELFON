@@ -72,28 +72,27 @@ export function getGeneralPortfolioManagementBlockReason(
   todayKey: string,
 ): GeneralPortfolioManagementBlockReason {
   const ordered = [...records].sort((left, right) => recordTime(left) - recordTime(right));
-  let latestPaymentTime = -1;
-  let latestPromise: GeneralPortfolioManagementRecord | undefined;
+  const latestManagement = ordered.at(-1);
+  if (!latestManagement) return null;
 
+  let latestPaymentTime = -1;
   for (const record of ordered) {
     if (isVerifiedPayment(record)) latestPaymentTime = recordTime(record);
-    if (isValidPromise(record) && recordTime(record) > latestPaymentTime) latestPromise = record;
   }
 
   if (
-    latestPromise
-    && recordTime(latestPromise) > latestPaymentTime
-    && isDateKey(latestPromise.deadlineDate)
-    && latestPromise.deadlineDate >= todayKey
+    isValidPromise(latestManagement)
+    && recordTime(latestManagement) > latestPaymentTime
+    && isDateKey(latestManagement.deadlineDate)
+    && latestManagement.deadlineDate >= todayKey
   ) {
     return 'promise_pending';
   }
 
-  const latestManagement = ordered.at(-1);
-  const values = latestManagement?.dynamicValues || {};
+  const values = latestManagement.dynamicValues || {};
   const rescheduleDate = String(values.rescheduleDate || values.scheduledDate || '').slice(0, 10);
   if (
-    latestManagement?.status === 'Reprogramado'
+    latestManagement.status === 'Reprogramado'
     && isDateKey(rescheduleDate)
     && rescheduleDate > todayKey
   ) {

@@ -111,3 +111,34 @@ test('escalated clients remain eligible for agent lists and management', () => {
   assert.equal(REMOVED_FROM_AGENT_LISTS_REASONS.has('client_closed'), true);
   assert.equal(REMOVED_FROM_AGENT_LISTS_REASONS.has('client_current'), true);
 });
+
+test('a newer reschedule or broken promise supersedes an older pending promise', () => {
+  const olderPromise = promise({
+    timestamp: '2026-11-27T09:00:00-06:00',
+    deadlineDate: '2026-11-30',
+  });
+  assert.equal(
+    getGeneralPortfolioManagementBlockReason([
+      olderPromise,
+      {
+        timestamp: '2026-11-27T11:00:00-06:00',
+        agreement: 'Sin Acuerdo',
+        status: 'Reprogramado',
+        dynamicValues: { sanTipificationCode: '201', rescheduleDate: today },
+      },
+    ], today),
+    null,
+  );
+  assert.equal(
+    getGeneralPortfolioManagementBlockReason([
+      olderPromise,
+      {
+        timestamp: '2026-11-27T11:00:00-06:00',
+        agreement: 'Sin Acuerdo',
+        status: 'Reprogramado',
+        dynamicValues: { sanTipificationCode: '201', rescheduleDate: '2026-11-29' },
+      },
+    ], today),
+    'rescheduled_future',
+  );
+});
