@@ -10,6 +10,7 @@ async function runSync(
   actorRole: 'agente' | 'admin' = 'agente',
   clientAssigned = true,
   firstInsertFailure?: 'before-commit' | 'after-commit',
+  scheduledForDateOverride?: string,
 ) {
   clearSapCobrosPortfolioCache();
   const originalFetch = globalThis.fetch;
@@ -26,6 +27,7 @@ async function runSync(
   const nextDay = new Date(`${today}T12:00:00Z`);
   nextDay.setUTCDate(nextDay.getUTCDate() + 1);
   const nextDayKey = nextDay.toISOString().slice(0, 10);
+  const scheduledForDate = scheduledForDateOverride || today;
   const actorId = actorRole === 'admin' ? 'admin-1' : 'agent-1';
   const actorName = actorRole === 'admin' ? 'Admin Example' : 'Agent Example';
   const actorEmail = actorRole === 'admin' ? 'admin@example.invalid' : 'agent@example.invalid';
@@ -106,6 +108,24 @@ async function runSync(
           { status: 201 },
         );
       }
+      const scheduledDateFilter = url.searchParams.get('valores_dinamicos->>scheduledForDate');
+      if (scheduledDateFilter) {
+        const requestedDate = scheduledDateFilter.replace(/^eq\./, '');
+        return Response.json(existingRows.filter((row) => {
+          const values = row.valores_dinamicos && typeof row.valores_dinamicos === 'object'
+            ? row.valores_dinamicos as Record<string, unknown>
+            : {};
+          return String(values.scheduledForDate || '').slice(0, 10) === requestedDate;
+        }));
+      }
+      const createdAtFilter = url.searchParams.get('and');
+      if (createdAtFilter) {
+        const [, from, to] = createdAtFilter.match(/created_at\.gte\.([^,]+),created_at\.lt\.([^)]+)/) || [];
+        return Response.json(existingRows.filter((row) => {
+          const createdAt = Date.parse(String(row.created_at || ''));
+          return from && to && createdAt >= Date.parse(from) && createdAt < Date.parse(to);
+        }));
+      }
       return Response.json(existingRows);
     }
     throw new Error(`Unexpected test request: ${url.pathname}`);
@@ -137,7 +157,7 @@ async function runSync(
           id: `audit-${source}`,
           timestamp,
           date: today,
-          scheduledForDate: today,
+          scheduledForDate,
           time: '10:00',
           agentId: actorId,
           agentName: actorName,
@@ -153,7 +173,7 @@ async function runSync(
           status: 'Contactado',
           dynamicValues: {
             localAuditId: 'audit-test-1',
-            scheduledForDate: today,
+            scheduledForDate,
             contactChannel: 'WhatsApp',
             promiseTime: '10:00',
             sanTipificationCode: '200',
@@ -383,4 +403,44 @@ test('keeps the daily duplicate guard for normal agenda managements', async () =
   assert.equal(response.body?.error, 'CLIENT_ALREADY_MANAGED_FOR_DATE');
   assert.equal(insertedRows.length, 0);
   assert.equal(makeBodies.length, 0);
+});
+
+test('keeps the same-day guard for legacy rows without a scheduled date', async () => {
+  const existing = existingManagement({
+    valores_dinamicos: { localAuditId: 'audit-existing', estado: 'Contactado' },
+  });
+  const { response, insertedRows, makeBodies } = await runSync('live', [existing]);
+
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.body?.error, 'CLIENT_ALREADY_MANAGED_FOR_DATE');
+  assert.equal(insertedRows.length, 0);
+  assert.equal(makeBodies.length, 0);
+});
+
+test('does not block another agenda date because the client was managed today for a different date', async () => {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/El_Salvador',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const otherScheduleDate = `${today.slice(0, 8)}${today.slice(8) === '01' ? '02' : '01'}`;
+  const { response, insertedRows, makeBodies, requests } = await runSync(
+    'live',
+    [existingManagement()],
+    200,
+    'agente',
+    true,
+    undefined,
+    otherScheduleDate,
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(makeBodies.length, 1);
+  assert.equal(
+    requests.some((request) => new URL(request.url).searchParams.has('and')),
+    false,
+  );
 });

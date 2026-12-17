@@ -324,6 +324,8 @@ async function findClientDateManagement(
       'CLIENT_DATE_MANAGEMENT_LOOKUP_FAILED',
     );
   }
+  if (scheduledForDate !== todayDate) return dynamicDateRows;
+
   const { from, to } = elSalvadorDayRange(todayDate);
   const createdTodayParams = new URLSearchParams({
     select: columns,
