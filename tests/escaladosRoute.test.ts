@@ -165,3 +165,29 @@ test('the classic admin management flow persists its full context on escalated c
     assert.equal(update?.body.estado, 'Promesa pendiente');
   } finally { env.restore(); }
 });
+
+test('an agent can escalate an inactive client without two prior attempts when justification is provided', async () => {
+  const env = withFetch('agente', { attempts: 0, openEscalation: false });
+  let res = recorder();
+  try {
+    await handler(request({ operacion: 'escalar', es_inactivo: true, motivo: '' }), res);
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body?.error, 'JUSTIFICATION_REQUIRED');
+
+    res = recorder();
+    await handler(request({
+      operacion: 'escalar',
+      es_inactivo: true,
+      nombre_cliente: 'Cliente Inactivo Demo',
+      monto_deuda: 450,
+      dias_mora: 65,
+      motivo: 'Inactivo con saldo pendiente para seguimiento administrativo',
+    }), res);
+    assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+    const insert = env.writes.find((write) => write.path.endsWith('/escalaciones_criticas'));
+    assert.equal(insert?.body.motivo, 'Inactivo con saldo pendiente para seguimiento administrativo');
+    assert.equal(insert?.body.monto_deuda, 450);
+    assert.equal(insert?.body.dias_mora, 65);
+    assert.equal(res.body?.emailNotification?.to, 'fespinal@red.com.sv');
+  } finally { env.restore(); }
+});

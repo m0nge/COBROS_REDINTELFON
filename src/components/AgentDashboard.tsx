@@ -276,6 +276,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [escalatedCodes, setEscalatedCodes] = useState<Set<string>>(() => new Set());
   const [escalatingCode, setEscalatingCode] = useState('');
   const [escalationMessage, setEscalationMessage] = useState('');
+  const [escalationTargetClient, setEscalationTargetClient] = useState<Client | null>(null);
+  const [escalationJustification, setEscalationJustification] = useState('');
+  const [escalationModalError, setEscalationModalError] = useState('');
+  const prefetchedClient360Ref = useRef<Map<string, number>>(new Map());
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
   const [inactiveFillerClients, setInactiveFillerClients] = useState<Client[]>([]);
   const [inactiveFillerDateKey, setInactiveFillerDateKey] = useState('');
   const [inactiveFillerScanPending, setInactiveFillerScanPending] = useState(false);
@@ -1478,7 +1483,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const inactivePlannedSlots: ScheduledCallSlot[] = (
         dateKey === inactiveFillerDateKey && inactiveFillerClients.length > 0
       )
-        ? inactiveFillerClients.map((filler, index) => {
+        ? inactiveFillerClients
+          .filter((filler) => !escalatedCodes.has(String(filler.code || '').trim().toUpperCase()))
+          .map((filler, index) => {
           const turnNumber = plannedSlots.length + index + 1;
           return {
             client: {
@@ -1502,11 +1509,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         && dailyAgendaSnapshot.dateKey === dateKey
         ? dailyAgendaSnapshot.rows
         : [];
-      const savedRows = dateKey >= todayKey && blockedOwnerInactiveCodes.size > 0
+      const savedRows = dateKey >= todayKey && (blockedOwnerInactiveCodes.size > 0 || escalatedCodes.size > 0)
         ? rawSavedRows.filter((row) => {
           const code = String(row.clientCode || '').trim().toUpperCase();
-          const isUnmanagedInactive = row.classification === 'unmanaged'
-            && String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+          const isInactiveRow = String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+          if (isInactiveRow && escalatedCodes.has(code)) return false;
+          const isUnmanagedInactive = row.classification === 'unmanaged' && isInactiveRow;
           return !(isUnmanagedInactive && blockedOwnerInactiveCodes.has(code));
         })
         : rawSavedRows;
@@ -1562,6 +1570,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     inactiveFillerDateKey,
     inactiveFillerClients,
     blockedOwnerInactiveCodes,
+    escalatedCodes,
   ]);
 
   useEffect(() => {
@@ -1947,11 +1956,12 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     && dailyAgendaSnapshot.dateKey === selectedDayKey
     ? dailyAgendaSnapshot.rows
     : [];
-  const savedRowsForSelectedDay = selectedDayKey >= todayKey && blockedOwnerInactiveCodes.size > 0
+  const savedRowsForSelectedDay = selectedDayKey >= todayKey && (blockedOwnerInactiveCodes.size > 0 || escalatedCodes.size > 0)
     ? rawSavedRowsForSelectedDay.filter((row) => {
       const code = String(row.clientCode || '').trim().toUpperCase();
-      const isUnmanagedInactive = row.classification === 'unmanaged'
-        && String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+      const isInactiveRow = String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
+      if (isInactiveRow && escalatedCodes.has(code)) return false;
+      const isUnmanagedInactive = row.classification === 'unmanaged' && isInactiveRow;
       return !(isUnmanagedInactive && blockedOwnerInactiveCodes.has(code));
     })
     : rawSavedRowsForSelectedDay;
@@ -2129,29 +2139,134 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     });
     return attempts;
   }, [agentAuditRecords]);
-  const canEscalateClient = (client: Client) =>
-    !readOnly && (managementAttemptsByCode.get(client.code.trim().toUpperCase()) || 0) >= 2;
-  const escalateClient = async (client: Client) => {
+  const isInactiveClient = (client: Client) =>
+    Boolean(client.isInactive)
+    || String(client.status || client.estatus || '').toUpperCase().includes('INACT')
+    || String(client.callRoundLabel || '').toLowerCase().includes('inactiva');
+
+  const prefetchClient360 = (clientCode: string) => {
+    const normalized = String(clientCode || '').trim().toUpperCase();
+    if (!normalized) return;
+    const cacheKey = `${currentCountry}:${normalized}`;
+    const lastPrefetchedAt = prefetchedClient360Ref.current.get(cacheKey) || 0;
+    if (Date.now() - lastPrefetchedAt < 2.5 * 60 * 1000) return;
+    prefetchedClient360Ref.current.set(cacheKey, Date.now());
+    void authenticatedApiFetch(
+      `/api/cliente360?cliente=${encodeURIComponent(normalized)}&pais=${encodeURIComponent(currentCountry)}&section=core`,
+    ).catch(() => {
+      prefetchedClient360Ref.current.delete(cacheKey);
+    });
+  };
+
+  const scheduleHoverPrefetch = (clientCode: string) => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+    }
+    hoverPrefetchTimerRef.current = window.setTimeout(() => {
+      hoverPrefetchTimerRef.current = null;
+      prefetchClient360(clientCode);
+    }, 120);
+  };
+
+  const cancelHoverPrefetch = () => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (readOnly || !monthlyStateLoaded || liveDisplayedDaySlots.length === 0) return;
+    let active = true;
+    const pendingTopCodes = liveDisplayedDaySlots
+      .filter((slot) => !slot.management)
+      .slice(0, 3)
+      .map((slot) => slot.client.code);
+    if (pendingTopCodes.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const code of pendingTopCodes) {
+          if (!active) break;
+          const normalized = String(code || '').trim().toUpperCase();
+          const cacheKey = `${currentCountry}:${normalized}`;
+          const lastAt = prefetchedClient360Ref.current.get(cacheKey) || 0;
+          if (Date.now() - lastAt < 2.5 * 60 * 1000) continue;
+          prefetchedClient360Ref.current.set(cacheKey, Date.now());
+          try {
+            await authenticatedApiFetch(
+              `/api/cliente360?cliente=${encodeURIComponent(normalized)}&pais=${encodeURIComponent(currentCountry)}&section=core`,
+            );
+          } catch {
+            prefetchedClient360Ref.current.delete(cacheKey);
+          }
+        }
+      })();
+    }, 600);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [currentCountry, liveDisplayedDaySlots, monthlyStateLoaded, readOnly, selectedDayKey]);
+
+  const canEscalateClient = (client: Client) => {
+    if (readOnly) return false;
+    if (isInactiveClient(client)) return true;
+    return (managementAttemptsByCode.get(client.code.trim().toUpperCase()) || 0) >= 2;
+  };
+  const openEscalateDialog = (client: Client) => {
+    setEscalationTargetClient(client);
+    setEscalationJustification('');
+    setEscalationModalError('');
+  };
+  const submitEscalation = async () => {
+    if (!escalationTargetClient) return;
+    const client = escalationTargetClient;
     const code = client.code.trim().toUpperCase();
-    const reason = window.prompt(
-      `¿Por qué escalas a ${client.name} (${code})? Se enviará al administrador.`,
-      '',
-    );
-    if (reason === null) return;
+    const inactive = isInactiveClient(client);
+    const reason = escalationJustification.trim();
+    if (inactive && reason.length < 3) {
+      setEscalationModalError('Escribe una breve justificación antes de escalar este cliente inactivo.');
+      return;
+    }
     setEscalatingCode(code);
+    setEscalationModalError('');
     setEscalationMessage('');
     try {
       const response = await authenticatedApiFetch('/api/cartera?action=escalados', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ operacion: 'escalar', pais: currentCountry, codigo_cliente: code, motivo: reason }),
+        body: JSON.stringify({
+          operacion: 'escalar',
+          pais: currentCountry,
+          codigo_cliente: code,
+          motivo: reason,
+          es_inactivo: inactive,
+          nombre_cliente: client.name,
+          monto_deuda: client.totalDebt,
+          dias_mora: client.daysArrears,
+        }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.success) throw new Error(payload.message || 'No se pudo escalar el cliente.');
       setEscalatedCodes((current) => new Set([...current, code]));
-      setEscalationMessage(`${code} fue escalado al administrador.`);
+      if (inactive) {
+        setInactiveFillerClients((current) => current.filter((item) => item.code.trim().toUpperCase() !== code));
+      }
+      setEscalationTargetClient(null);
+      setEscalationJustification('');
+      const emailSent = payload.emailNotification?.sent === true;
+      const emailTo = payload.emailNotification?.to;
+      setEscalationMessage(
+        inactive
+          ? emailSent && emailTo
+            ? `${code} fue escalado al administrador y se notificó por correo a ${emailTo}. Ya no aparecerá en tu lista.`
+            : `${code} fue escalado al administrador y retirado de tu lista.`
+          : `${code} fue escalado al administrador.`,
+      );
     } catch (error) {
-      setEscalationMessage(error instanceof Error ? error.message : 'No se pudo escalar el cliente.');
+      setEscalationModalError(error instanceof Error ? error.message : 'No se pudo escalar el cliente.');
     } finally {
       setEscalatingCode('');
     }
@@ -2166,12 +2281,13 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       );
     }
     if (!canEscalateClient(client)) return null;
+    const inactive = isInactiveClient(client);
     return (
       <button
         type="button"
         disabled={escalatingCode === code}
-        onClick={() => void escalateClient(client)}
-        title={`${managementAttemptsByCode.get(code)} intentos de gestión`}
+        onClick={() => openEscalateDialog(client)}
+        title={inactive ? 'Escalar cliente inactivo al administrador' : `${managementAttemptsByCode.get(code)} intentos de gestión`}
         className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-red-600 hover:bg-red-500 shadow-md shadow-red-700/30 transition-all cursor-pointer disabled:opacity-60"
       >
         {escalatingCode === code ? 'Escalando…' : 'Escalar'}
@@ -3250,6 +3366,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                             </button>
                           ) : (
                             <button
+                              onMouseEnter={() => scheduleHoverPrefetch(client.code)}
+                              onMouseLeave={cancelHoverPrefetch}
+                              onFocus={() => prefetchClient360(client.code)}
                               onClick={() => openGestionForClient(client)}
                               className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 shadow-md shadow-blue-600/30 transition-all cursor-pointer active:scale-95"
                             >
@@ -3627,6 +3746,64 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
           </div>
         </section>
       )}
+      {escalationTargetClient && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-red-400">
+                {isInactiveClient(escalationTargetClient) ? 'Escalar cliente inactivo' : 'Escalar cliente'}
+              </div>
+              <h3 className="text-lg font-bold text-white">
+                {escalationTargetClient.name} ({escalationTargetClient.code})
+              </h3>
+              <p className="text-xs text-slate-400">
+                {isInactiveClient(escalationTargetClient)
+                  ? `Al escalarlo, saldrá de tu lista, pasará a la bandeja de tu administrador y se enviará notificación a ${currentCountry === 'GT' ? 'emendez@red.com.sv' : 'fespinal@red.com.sv'}.`
+                  : 'Se enviará este caso a la bandeja de clientes escalados del administrador.'}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-200">
+                Breve justificación {isInactiveClient(escalationTargetClient) && <span className="text-red-400">*</span>}
+              </label>
+              <textarea
+                rows={3}
+                autoFocus
+                value={escalationJustification}
+                onChange={(event) => setEscalationJustification(event.target.value)}
+                placeholder="Ej. Cliente inactivo con saldo pendiente que requiere seguimiento administrativo."
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-red-500 focus:outline-none resize-y"
+              />
+              {escalationModalError && (
+                <p className="text-xs font-semibold text-red-400">{escalationModalError}</p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(escalatingCode)}
+                onClick={() => {
+                  setEscalationTargetClient(null);
+                  setEscalationJustification('');
+                  setEscalationModalError('');
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(escalatingCode)}
+                onClick={() => void submitEscalation()}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-red-600 hover:bg-red-500 shadow-md shadow-red-700/30 cursor-pointer disabled:opacity-50"
+              >
+                {escalatingCode ? 'Escalando…' : 'Escalar al administrador'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {viewingGestion && (
         <GestionReadOnlyModal
           record={viewingGestion}
