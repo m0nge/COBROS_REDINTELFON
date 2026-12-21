@@ -61,7 +61,15 @@ export default function App() {
 
   const currentCountry: Country = currentUser?.country || 'SV';
   const [viewMode, setViewMode] = useState<'agente' | 'admin'>('agente');
-  const [activeModule, setActiveModule] = useState<string>('inicio');
+  const [activeModule, setActiveModule] = useState<string>(() => {
+    try {
+      const requestedTab = new URLSearchParams(window.location.search).get('tab')?.trim().toLowerCase();
+      if (requestedTab === 'escalados') return 'escalados';
+    } catch {
+      // Ignore invalid URL search params.
+    }
+    return 'inicio';
+  });
   const [isLightMode, setIsLightMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('red_cobranza_theme') === 'light';

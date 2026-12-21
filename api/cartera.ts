@@ -25,7 +25,7 @@ import { pbxTranscriptHandler } from '../server/routes/pbxTranscripts.js';
 import clientManagementHistoryHandler from '../server/routes/clientManagementHistory.js';
 import noContactadosHandler from '../server/routes/noContactados.js';
 import paymentEvidenceHandler from '../server/routes/paymentEvidence.js';
-import escaladosHandler from '../server/routes/escalados.js';
+import escaladosHandler, { loadOpenEscalatedClientCodes } from '../server/routes/escalados.js';
 
 function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -313,10 +313,16 @@ export default async function handler(req: any, res: any) {
     }
     const needed = Math.max(0, Math.min(40, Number(req.query?.faltantes) || 0));
     const excludeRaw = String(req.query?.excluir || '');
-    const excludeCodes = excludeRaw
-      .split(',')
-      .map((item) => item.trim().toUpperCase())
-      .filter(Boolean);
+    const escalatedCodes = await loadOpenEscalatedClientCodes(requestedCountry, fillerContext);
+    const excludeCodes = [
+      ...new Set([
+        ...excludeRaw
+          .split(',')
+          .map((item) => item.trim().toUpperCase())
+          .filter(Boolean),
+        ...escalatedCodes,
+      ]),
+    ];
     const requestingAgentId = fillerContext.agent.rol === 'admin'
       ? String(req.query?.agente_id || '').trim() || undefined
       : fillerContext.agent.id;

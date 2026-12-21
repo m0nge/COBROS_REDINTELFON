@@ -252,11 +252,36 @@ export const EscaladosView: React.FC<EscaladosViewProps> = ({ currentCountry, cl
                     <button
                       type="button"
                       onClick={() => {
-                        const client = clients.find((candidate) =>
+                        const existingClient = clients.find((candidate) =>
                           candidate.country === currentCountry && candidate.code === row.clientCode,
                         );
-                        if (client) onOpenGestionModal(client);
-                        else setNotice(`No se encontró la ficha completa de ${row.clientCode} en la cartera cargada.`);
+                        const days = Math.max(0, Math.round(Number(row.daysArrearsAtEscalation) || 0));
+                        const fallbackClient: Client = {
+                          code: row.clientCode,
+                          name: row.clientName || row.clientCode,
+                          status: 'Inactivo',
+                          estatus: 'Inactivo',
+                          isInactive: true,
+                          country: currentCountry,
+                          totalDebt: Number(row.debtAtEscalation) || 0,
+                          debtVerified: true,
+                          daysArrears: days,
+                          moraRange: days > 120 ? '120+' : days > 90 ? '91-120' : days > 60 ? '61-90' : days > 30 ? '31-60' : '0-30',
+                          state: 'Escalado',
+                          priority: days > 60 ? 'Alta' : days > 30 ? 'Media' : 'Normal',
+                          invoiceDate: todayKey,
+                          dueDate: todayKey,
+                          salesManager: row.escalatedByName || 'Escalado',
+                          contactPerson: '',
+                          phone1: '',
+                          phone2: '',
+                          celular: '',
+                          email: '',
+                          address: '',
+                          classification: 'Inactivo',
+                          managementHistory: [],
+                        };
+                        onOpenGestionModal(existingClient || fallbackClient);
                       }}
                       className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-500"
                     >

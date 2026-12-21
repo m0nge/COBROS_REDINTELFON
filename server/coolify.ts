@@ -98,6 +98,9 @@ const server = app.listen(port, '0.0.0.0', () => {
   console.log(`Sistema de Cobranza RED escuchando en el puerto ${port}`);
 });
 
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+
 server.on('error', (error) => {
   console.error('Server listen error:', error);
 });

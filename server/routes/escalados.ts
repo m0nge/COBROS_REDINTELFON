@@ -9,6 +9,8 @@ import {
 } from '../supabaseAuth.js';
 import { isKnownTelegestionTipification, isPromiseTipificationCode } from '../../shared/telegestion.js';
 import { sendMakeTelegestionWithResponseBudget } from '../makeTelegestion.js';
+import { isInactiveSapClientCode } from '../sapInactivePortfolio.js';
+import { sendInactiveEscalationEmail } from '../escalationEmail.js';
 
 type Country = 'SV' | 'GT';
 
@@ -46,7 +48,7 @@ function elSalvadorDateKey(date = new Date()): string {
   }).format(date);
 }
 
-async function loadClient(country: Country, clientCode: string, context: any) {
+async function loadClientOptional(country: Country, clientCode: string, context: any) {
   const params = new URLSearchParams({
     select: 'id,codigo,nombre,total_deuda,dias_mora,correo,phone1,phone2,celular',
     pais: `eq.${country}`,
@@ -55,8 +57,36 @@ async function loadClient(country: Country, clientCode: string, context: any) {
   });
   const { body } = await supabaseRestRequest(`clientes?${params}`, {}, context);
   const client = Array.isArray(body) ? body[0] : null;
-  if (!client?.id) throw new ApiAuthError('No se encontró el cliente en la cartera.', 404, 'CLIENT_NOT_FOUND');
-  return client as Record<string, unknown>;
+  return client?.id ? client as Record<string, unknown> : null;
+}
+
+async function loadClient(country: Country, clientCode: string, context: any) {
+  const client = await loadClientOptional(country, clientCode, context);
+  if (!client) throw new ApiAuthError('No se encontró el cliente en la cartera.', 404, 'CLIENT_NOT_FOUND');
+  return client;
+}
+
+export async function loadOpenEscalatedClientCodes(country: Country, context: any): Promise<string[]> {
+  const params = new URLSearchParams({
+    select: 'estado,clientes!inner(codigo,pais)',
+    'clientes.pais': `eq.${country}`,
+    estado: 'neq.Cerrado',
+    limit: '1000',
+  });
+  try {
+    const { body } = await supabaseRestRequest(`escalaciones_criticas?${params}`, {}, context);
+    if (!Array.isArray(body)) return [];
+    const codes = new Set<string>();
+    for (const row of body as Array<Record<string, any>>) {
+      if (CLOSED_STATES.has(text(row.estado))) continue;
+      const client = Array.isArray(row.clientes) ? row.clientes[0] : row.clientes;
+      const code = text(client?.codigo).toUpperCase();
+      if (code) codes.add(code);
+    }
+    return [...codes];
+  } catch {
+    return [];
+  }
 }
 
 async function loadOpenEscalation(clientId: string, context: any) {
@@ -76,28 +106,84 @@ async function escalate(context: any, country: Country, body: Record<string, unk
     throw new ApiAuthError('Solo un gestor de cobros puede escalar un cliente.', 403, 'AGENT_REQUIRED');
   }
   const clientCode = text(body.codigo_cliente).toUpperCase();
-  await assertAgentClientAccess(context, country, clientCode);
-  const client = await loadClient(country, clientCode, context);
+  if (!clientCode) {
+    throw new ApiAuthError('Código de cliente requerido.', 400, 'INVALID_CLIENT');
+  }
+  const requestedInactive = body.es_inactivo === true;
+  const sapInactive = requestedInactive
+    ? await isInactiveSapClientCode(country, clientCode).catch(() => false)
+    : false;
+  const isInactiveEscalation = requestedInactive || sapInactive;
+
+  if (isInactiveEscalation) {
+    if (!sapInactive) {
+      await assertAgentClientAccess(context, country, clientCode);
+    }
+  } else {
+    await assertAgentClientAccess(context, country, clientCode);
+  }
+
+  let client = await loadClientOptional(country, clientCode, context);
+  if (!client && isInactiveEscalation) {
+    const fallbackName = text(body.nombre_cliente).slice(0, 240) || clientCode;
+    const fallbackDebt = Math.max(0, Number(body.monto_deuda) || 0);
+    const fallbackDays = Math.max(0, Math.round(Number(body.dias_mora) || 0));
+    await supabaseRestRequest('clientes?on_conflict=pais,codigo', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify([{
+        pais: country,
+        codigo: clientCode,
+        nombre: fallbackName,
+        total_deuda: fallbackDebt,
+        dias_mora: fallbackDays,
+        rango_mora: fallbackDays > 120 ? '120+' : fallbackDays > 90 ? '91-120' : fallbackDays > 60 ? '61-90' : fallbackDays > 30 ? '31-60' : '0-30',
+        updated_at: new Date().toISOString(),
+      }]),
+    }, context);
+    client = await loadClient(country, clientCode, context);
+  }
+  if (!client) {
+    throw new ApiAuthError('No se encontró el cliente en la cartera.', 404, 'CLIENT_NOT_FOUND');
+  }
   const clientId = text(client.id);
 
   const existing = await loadOpenEscalation(clientId, context);
   if (existing) return { escalation: existing, alreadyEscalated: true };
 
-  const attemptParams = new URLSearchParams({
-    select: 'id',
-    cliente_id: `eq.${clientId}`,
-    agente_id: `eq.${context.agent.id}`,
-    validacion_exitosa: 'not.is.false',
-    limit: String(MIN_ATTEMPTS_TO_ESCALATE),
-  });
-  const { body: attempts } = await supabaseRestRequest(`bitacora_gestiones?${attemptParams}`, {}, context);
-  if (!Array.isArray(attempts) || attempts.length < MIN_ATTEMPTS_TO_ESCALATE) {
+  const justification = text(body.motivo).slice(0, 1000);
+  if (isInactiveEscalation && justification.length < 3) {
     throw new ApiAuthError(
-      'Solo puedes escalar un cliente después de gestionarlo al menos dos veces.',
-      409,
-      'NOT_ENOUGH_ATTEMPTS',
+      'Escribe una breve justificación para escalar este cliente inactivo.',
+      400,
+      'JUSTIFICATION_REQUIRED',
     );
   }
+
+  if (!isInactiveEscalation) {
+    const attemptParams = new URLSearchParams({
+      select: 'id',
+      cliente_id: `eq.${clientId}`,
+      agente_id: `eq.${context.agent.id}`,
+      validacion_exitosa: 'not.is.false',
+      limit: String(MIN_ATTEMPTS_TO_ESCALATE),
+    });
+    const { body: attempts } = await supabaseRestRequest(`bitacora_gestiones?${attemptParams}`, {}, context);
+    if (!Array.isArray(attempts) || attempts.length < MIN_ATTEMPTS_TO_ESCALATE) {
+      throw new ApiAuthError(
+        'Solo puedes escalar un cliente después de gestionarlo al menos dos veces.',
+        409,
+        'NOT_ENOUGH_ATTEMPTS',
+      );
+    }
+  }
+
+  const debtAmount = Number(body.monto_deuda) > 0
+    ? Number(body.monto_deuda)
+    : Number(client.total_deuda) || 0;
+  const daysArrears = Number(body.dias_mora) > 0
+    ? Math.round(Number(body.dias_mora))
+    : Math.max(0, Math.round(Number(client.dias_mora) || 0));
 
   const { body: inserted } = await supabaseRestRequest('escalaciones_criticas', {
     method: 'POST',
@@ -105,14 +191,30 @@ async function escalate(context: any, country: Country, body: Record<string, unk
     body: JSON.stringify({
       cliente_id: clientId,
       agente_id: context.agent.id,
-      monto_deuda: Number(client.total_deuda) || 0,
-      dias_mora: Math.max(0, Math.round(Number(client.dias_mora) || 0)),
+      monto_deuda: debtAmount,
+      dias_mora: daysArrears,
       departamento_destino: 'Administración de Cobros',
-      motivo: text(body.motivo).slice(0, 1000) || null,
+      motivo: justification || null,
       estado: 'Escalado',
     }),
   }, context);
-  return { escalation: Array.isArray(inserted) ? inserted[0] : null, alreadyEscalated: false };
+  const escalation = Array.isArray(inserted) ? inserted[0] : null;
+
+  let emailNotification: { sent: boolean; to: string; reason?: string } | undefined;
+  if (isInactiveEscalation) {
+    emailNotification = await sendInactiveEscalationEmail({
+      country,
+      agentName: text(context.agent.nombre) || text(context.agent.email) || 'Gestor',
+      clientCode,
+      clientName: text(body.nombre_cliente) || text(client.nombre) || clientCode,
+      justification,
+      debtAmount,
+      daysArrears,
+      escalatedAt: text((escalation as Record<string, unknown> | null)?.created_at) || new Date().toISOString(),
+    });
+  }
+
+  return { escalation, alreadyEscalated: false, emailNotification };
 }
 
 /**

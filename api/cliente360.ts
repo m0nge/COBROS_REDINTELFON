@@ -5,7 +5,9 @@ import {
   respondAuthError,
 } from '../server/supabaseAuth.js';
 
-const SAN_CACHE_TTL_MS = 15 * 60 * 1000;
+const SAN_CORE_CACHE_TTL_MS = 3 * 60 * 1000;
+const SAN_SECONDARY_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_SAN_CACHE_ENTRIES = 500;
 const sanCache = new Map<string, {
   timestamp: number;
   data: any;
@@ -13,6 +15,24 @@ const sanCache = new Map<string, {
 }>();
 const inFlightRequests = new Map<string, Promise<any>>();
 const sanApiKey = String(process.env.SAN_API_KEY || '').trim();
+
+function sectionCacheTtlMs(sectionName: string): number {
+  return sectionName === 'core' ? SAN_CORE_CACHE_TTL_MS : SAN_SECONDARY_CACHE_TTL_MS;
+}
+
+function pruneSanCache(now: number) {
+  if (sanCache.size <= MAX_SAN_CACHE_ENTRIES) return;
+  for (const [key, entry] of sanCache.entries()) {
+    if (now - entry.timestamp >= SAN_SECONDARY_CACHE_TTL_MS) {
+      sanCache.delete(key);
+    }
+  }
+  while (sanCache.size > MAX_SAN_CACHE_ENTRIES) {
+    const oldestKey = sanCache.keys().next().value;
+    if (!oldestKey) break;
+    sanCache.delete(oldestKey);
+  }
+}
 
 type SanFetchResult =
   | { ok: true; data: any }
@@ -153,7 +173,7 @@ export default async function handler(req: any, res: any) {
       const loadedAt = cached.loadedAt[cachedSection] ?? (
         cached.data.loadedSections ? 0 : cached.timestamp
       );
-      return loadedAt > 0 && now - loadedAt < SAN_CACHE_TTL_MS;
+      return loadedAt > 0 && now - loadedAt < sectionCacheTtlMs(cachedSection);
     });
     if (isFresh) {
       return res.status(200).json({ success: true, data: cached.data });
@@ -370,7 +390,7 @@ export default async function handler(req: any, res: any) {
     };
     const loadedSections = new Set(
       Object.entries(loadedAt)
-        .filter(([, loadedTimestamp]) => completedAt - loadedTimestamp < SAN_CACHE_TTL_MS)
+        .filter(([loadedSection, loadedTimestamp]) => completedAt - loadedTimestamp < sectionCacheTtlMs(loadedSection))
         .map(([loadedSection]) => loadedSection),
     );
     if (section === 'core') loadedSections.delete('info');
@@ -393,6 +413,7 @@ export default async function handler(req: any, res: any) {
     };
 
     sanCache.set(cacheKey, { timestamp: completedAt, data: result, loadedAt });
+    pruneSanCache(completedAt);
     return result;
   })();
 

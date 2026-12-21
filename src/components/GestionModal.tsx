@@ -806,6 +806,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   // Load Real Client 360 data from backend SAN proxy
   useEffect(() => {
     let isMounted = true;
+    const controller = new AbortController();
     setIsLoading360(true);
     setFetchError360(null);
     setSan360(null);
@@ -815,7 +816,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     setReclamosSlaLoaded(false);
 
     const countryParam = client.country || 'SV';
-    authenticatedApiFetch(`/api/cliente360?cliente=${encodeURIComponent(client.code)}&pais=${countryParam}&section=core&refresh=1`)
+    authenticatedApiFetch(`/api/cliente360?cliente=${encodeURIComponent(client.code)}&pais=${countryParam}&section=core`, {
+      signal: controller.signal,
+    })
       .then(async (res) => {
         const json = await res.json().catch(() => null);
         if (!res.ok) {
@@ -934,6 +937,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         }
       })
       .catch((err) => {
+        if (controller.signal.aborted || err?.name === 'AbortError') return;
         if (isMounted) {
           setFetchError360(`No se pudo consultar SAN. Se mantienen los datos de cartera locales; no se confirmó el estado de pago. ${err.message || 'Error de red'}`);
         }
@@ -944,6 +948,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [client.code, client.country]);
 
