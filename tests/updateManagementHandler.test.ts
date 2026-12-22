@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import updateManagementHandler from '../server/routes/updateManagement.ts';
+import { getElSalvadorDateKey, getNextBusinessDayKey } from '../server/managementDates.ts';
 
 const RECORD_ID = '2b92df89-5bba-4dab-9af5-8bb2b613ef2c';
 
@@ -234,7 +235,7 @@ test('allows an existing management to be rescheduled into the following month',
 
     assert.equal(response.statusCode, 200, JSON.stringify(response.body));
     const rpc = requests.find((request) => request.path === 'rpc/update_management_record');
-    assert.equal(rpc?.body?.p_valores_dinamicos.rescheduleDate, nextDate);
+    assert.equal(rpc?.body?.p_valores_dinamicos.rescheduleDate, getNextBusinessDayKey(getElSalvadorDateKey()));
     assert.equal(rpc?.body?.p_valores_dinamicos.estado, 'Reprogramado');
   } finally {
     globalThis.fetch = originalFetch;

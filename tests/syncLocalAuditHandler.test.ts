@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import syncLocalAuditHandler from '../server/routes/syncLocalAudit.ts';
+import { getNextBusinessDayKey } from '../server/managementDates.ts';
 import { clearSapCobrosPortfolioCache } from '../server/sapCobrosPortfolio.ts';
 
 async function runSync(
@@ -440,7 +441,7 @@ test('allows saving a broken promise or same-day reschedule over an earlier mana
   assert.equal(response.statusCode, 200);
   assert.equal(response.body?.importedCount, 1);
   assert.equal(insertedRows.length, 1);
-  assert.equal(insertedRows[0].valores_dinamicos.rescheduleDate, today);
+  assert.equal(insertedRows[0].valores_dinamicos.rescheduleDate, getNextBusinessDayKey(today));
   assert.equal(makeBodies.length, 1);
 });
 

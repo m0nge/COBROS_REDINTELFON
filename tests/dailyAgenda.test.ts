@@ -193,7 +193,7 @@ test('late-month agenda excludes routine clients and holds active promises', () 
   );
 });
 
-test('late-month follow-up honors the latest saved no-contact reschedule date', () => {
+test('late-month follow-up clamps historical far-out no-contact reschedule dates to the next business day', () => {
   const records = [
     {
       clientCode: 'CL-RESCHEDULED',
@@ -206,19 +206,19 @@ test('late-month follow-up honors the latest saved no-contact reschedule date', 
     },
   ];
   const explicitDateByCode = buildLatestExplicitRescheduleDates(records, '2026-11');
-  assert.equal(explicitDateByCode.get('CL-RESCHEDULED'), '2026-11-26');
+  assert.equal(explicitDateByCode.get('CL-RESCHEDULED'), '2026-11-24');
   assert.deepEqual(buildLateMonthFollowUpCodes(
     ['CL-RESCHEDULED'],
     records,
     {
-      dateKey: '2026-11-25',
+      dateKey: '2026-11-24',
       completedCodes: [],
       resolvedCodes: [],
       unavailablePromiseCodes: [],
       overdueUnpaidPromiseCodes: [],
       explicitDateByCode,
     },
-  ), []);
+  ), ['CL-RESCHEDULED']);
   assert.deepEqual(buildLateMonthFollowUpCodes(
     ['CL-RESCHEDULED'],
     records,

@@ -8,8 +8,8 @@ import {
 } from '../supabaseAuth.js';
 import {
   getElSalvadorDateKey,
+  getNextBusinessDayKey,
   isNewDateWithinCurrentManagementMonth,
-  isValidFutureRescheduleDate,
 } from '../managementDates.js';
 import {
   fetchPbxCalls,
@@ -467,7 +467,10 @@ export default async function handler(req: any, res: any) {
         ? agreement === 'Promesa de Pago' || agreement === 'Negociación de Cuotas'
         : isPromiseTipificationCode(tipificationCode, values.gestionado);
       const tipificationOutcome = telegestionOutcome(tipificationCode, values.gestionado);
-      const rescheduleDate = validDateOnly(values.rescheduleDate);
+      const rawRescheduleDate = validDateOnly(values.rescheduleDate);
+      const rescheduleDate = !isLocalStorageSync && recordState === 'Reprogramado'
+        ? getNextBusinessDayKey(todayKey)
+        : rawRescheduleDate;
 
       const isAllowedInactiveFiller = !isGeneralPortfolioManagement
         && Boolean(clientCode)
@@ -557,13 +560,10 @@ export default async function handler(req: any, res: any) {
       if (
         !isLocalStorageSync
         && recordState === 'Reprogramado'
-        && (
-          !rescheduleDate
-          || !isValidFutureRescheduleDate(rescheduleDate, todayKey)
-        )
+        && !rescheduleDate
       ) {
         throw new ApiAuthError(
-          'La reprogramación debe tener una fecha válida que no haya vencido.',
+          'No se pudo calcular la fecha hábil siguiente para la reprogramación.',
           422,
           'INVALID_RESCHEDULE_DATE',
         );
@@ -687,6 +687,7 @@ export default async function handler(req: any, res: any) {
       const dynamicValues = {
         ...values,
         estado: state || values.estado,
+        ...(state === 'Reprogramado' && rescheduleDate ? { rescheduleDate } : {}),
         scheduledForDate,
         periodMonth: scheduledForDate.slice(0, 7),
         callRoundLabel: text(record.callRoundLabel) || values.callRoundLabel,
