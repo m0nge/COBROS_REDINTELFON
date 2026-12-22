@@ -50,7 +50,7 @@ import { INITIAL_MESSAGE_SCRIPTS } from '../data/mockData';
 import {
   getElSalvadorDateKey,
   getElSalvadorDateParts,
-  isValidFutureRescheduleDate,
+  getNextBusinessDayKey,
   shiftDateKey,
 } from '../utils/gestionDates';
 import { resolveContactAutofill } from '../utils/contactAutofill';
@@ -437,13 +437,23 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const [promiseTime, setPromiseTime] = useState(
     existingRecord?.promiseTime || String(existingValues.promiseTime || '')
   );
-  const [rescheduleDate, setRescheduleDate] = useState(
-    () => normalizeRescheduleDate(String(existingValues.rescheduleDate || existingValues.scheduledDate || ''))
-  );
+  const todayKey = getElSalvadorDateKey();
+  const autoRescheduleDate = getNextBusinessDayKey(todayKey);
+  const rescheduleDate = autoRescheduleDate;
+  const formattedAutoRescheduleDate = useMemo(() => {
+    const parsed = new Date(`${autoRescheduleDate}T12:00:00Z`);
+    if (Number.isNaN(parsed.getTime())) return autoRescheduleDate;
+    return new Intl.DateTimeFormat('es-SV', {
+      weekday: 'long',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(parsed);
+  }, [autoRescheduleDate]);
   const [dynamicValues, setDynamicValues] = useState<Record<string, any>>(existingValues);
   const managementAgentId = activeAgent?.id || currentUser.id;
   const managementAgentName = activeAgent?.name || currentUser.name;
-  const todayKey = getElSalvadorDateKey();
   const todayParts = getElSalvadorDateParts();
   const currentMonthStart = `${todayParts.year}-${String(todayParts.month).padStart(2, '0')}-01`;
   const currentMonthKey = currentMonthStart.slice(0, 7);
@@ -1315,10 +1325,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
           `Prometió pagar ${client.country === 'GT' ? 'Q' : '$'}${committedAmount || '[monto]'} el ${deadlineDate || '[fecha]'}${promiseTime ? ` a las ${promiseTime}` : ''}.`,
         ].join(' ')
       : '';
-    const existingRescheduleDate = String(existingValues.rescheduleDate || existingValues.scheduledDate || '').slice(0, 10);
-    const rescheduleDateIsValid = rescheduleDate === existingRescheduleDate
-      ? Boolean(rescheduleDate)
-      : isValidFutureRescheduleDate(rescheduleDate, todayKey);
+    const rescheduleDateIsValid = Boolean(rescheduleDate);
     const mandatoryValid = Boolean(managementType && (isUnifiedFlow ? tipificationCode : successfulContact));
     const existingReceiptType = String(existingValues.paymentEvidenceMime || '');
     const existingReceiptSize = Number(existingValues.paymentEvidenceSize);
@@ -3959,20 +3966,18 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   </div>
                 ) : isRescheduleTipification ? (
                   <div className="rounded-xl border border-amber-700/40 bg-amber-950/20 p-4 space-y-3">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-semibold text-slate-300">
-                        Elige fecha para reprogramar la gestión <span className="text-red-400">*</span>
-                      </label>
-                      <DateInput
-                        value={rescheduleDate}
-                        min={todayKey}
-                        onChange={(value) => setRescheduleDate(normalizeRescheduleDate(value))}
-                        ariaLabel="Fecha para reprogramar la gestión"
-                        className="min-w-0 flex-1 px-3 py-2.5 text-sm rounded-xl glass-input font-mono"
-                      />
-                      <p className="text-[10px] text-slate-500">
-                        Puedes reprogramar para una fecha futura, incluso de otro mes. La gestión aparecerá en la agenda de la fecha elegida.
-                      </p>
+                    <div className="rounded-lg border border-amber-600/30 bg-amber-950/40 px-3 py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-bold text-amber-200">
+                          Reprogramación automática al siguiente día hábil
+                        </div>
+                        <p className="text-[10px] text-amber-200/80 mt-0.5">
+                          El cliente volverá a aparecer automáticamente en tu agenda el siguiente día hábil (de viernes pasa a lunes).
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 text-[11px] font-bold text-amber-100 capitalize">
+                        {formattedAutoRescheduleDate}
+                      </span>
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-slate-300">Observaciones libres (opcional)</label>
@@ -4415,14 +4420,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">Fecha de reprogramación *</label>
-                    <DateInput
-                      value={rescheduleDate}
-                      min={todayKey}
-                      onChange={(value) => setRescheduleDate(normalizeRescheduleDate(value))}
-                      ariaLabel="Fecha de reprogramación"
-                      className="min-w-0 flex-1 px-3 py-2 text-xs rounded-xl bg-slate-950 border border-slate-700 text-white font-mono focus:border-blue-400"
-                    />
+                    <label className="block text-[11px] text-slate-400 mb-1">Próxima fecha automática</label>
+                    <div className="w-full px-3 py-2 text-xs rounded-xl bg-slate-950 border border-slate-700 text-amber-200 font-semibold capitalize">
+                      {formattedAutoRescheduleDate}
+                    </div>
                   </div>
 
                   <div>
@@ -4438,7 +4439,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                 </div>
 
                 <p className="text-[11px] text-blue-300/80 bg-blue-950/40 p-2 rounded-lg border border-blue-800/40 leading-relaxed">
-                  La gestión aparecerá en la agenda del día elegido y quedará registrada como Reprogramada.
+                  La gestión se reprogramará automáticamente para el siguiente día hábil ({formattedAutoRescheduleDate}).
                 </p>
 
                 {rescheduleSaveError && (
@@ -4455,7 +4456,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!onRescheduleClient || !isValidFutureRescheduleDate(rescheduleDate, todayKey) || isSavingReschedule}
+                    disabled={!onRescheduleClient || !rescheduleDate || isSavingReschedule}
                     onClick={async () => {
                       if (!onRescheduleClient || !rescheduleDate) return;
                       const signature = JSON.stringify([client.code, rescheduleDate, rescheduleReason, managementType]);

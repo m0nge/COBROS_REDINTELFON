@@ -15,8 +15,8 @@ import {
 import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
 import {
   getElSalvadorDateKey,
+  getNextBusinessDayKey,
   isNewDateWithinCurrentManagementMonth,
-  isValidFutureRescheduleDate,
 } from '../managementDates.js';
 import {
   buildMakeTelegestionPayload,
@@ -180,9 +180,6 @@ export default async function handler(req: any, res: any) {
     ) {
       return res.status(422).json({ success: false, error: 'TIPIFICATION_RESULT_MISMATCH' });
     }
-    if (expectsReschedule && !validDate(submittedValues?.rescheduleDate)) {
-      return res.status(422).json({ success: false, error: 'TIPIFICATION_RESCHEDULE_REQUIRED' });
-    }
 
     const existingParams = new URLSearchParams({
       select: 'id,agente_id,cliente_id,acuerdo,fecha_limite_pago,created_at,valores_dinamicos,clientes!inner(codigo,pais,nombre,correo),agentes!inner(email,extension_pbx)',
@@ -248,21 +245,9 @@ export default async function handler(req: any, res: any) {
         'PROMISE_OUTSIDE_MANAGEMENT_MONTH',
       );
     }
-    const rescheduleDate = validDate(values.rescheduleDate || values.scheduledDate, true) || '';
-    const oldRescheduleDate = validDate(oldValues.rescheduleDate || oldValues.scheduledDate, true) || '';
-    if (
-      values.estado === 'Reprogramado'
-      && (
-        !rescheduleDate
-        || (rescheduleDate !== oldRescheduleDate
-          && !isValidFutureRescheduleDate(rescheduleDate, todayKey))
-      )
-    ) {
-      throw new ApiAuthError(
-        'La reprogramación debe tener una fecha válida que no haya vencido.',
-        422,
-        'INVALID_RESCHEDULE_DATE',
-      );
+    if (values.estado === 'Reprogramado') {
+      values.rescheduleDate = getNextBusinessDayKey(todayKey);
+      values.scheduledDate = values.rescheduleDate;
     }
 
     const submittedCall = submittedValues.pbxCall && typeof submittedValues.pbxCall === 'object'

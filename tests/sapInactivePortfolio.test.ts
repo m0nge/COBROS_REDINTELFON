@@ -76,7 +76,7 @@ test('sortInactiveFillersByLowestMora picks 30-day mora before 365-day mora and 
   );
 });
 
-test('buildLatestExplicitRescheduleDates honors reprogrammed records even when countable is false', () => {
+test('buildLatestExplicitRescheduleDates honors reprogrammed records even when countable is false and clamps to next business day', () => {
   const dates = buildLatestExplicitRescheduleDates([
     {
       clientCode: 'CL-ISSS',
@@ -87,7 +87,7 @@ test('buildLatestExplicitRescheduleDates honors reprogrammed records even when c
     },
   ], '2026-12');
 
-  assert.equal(dates.get('CL-ISSS'), '2026-12-11');
+  assert.equal(dates.get('CL-ISSS'), '2026-12-09');
 });
 
 test('a newer non-countable reprogrammed record supersedes an older unverified promise in buildPromiseUnavailableCodes', () => {
@@ -303,7 +303,7 @@ test('mergeDailyReportRows prioritizes incoming active rows over unmanaged inact
   );
 });
 
-test('buildLatestExplicitRescheduleDates recognizes valid rescheduleDate even when status is No Contactado', () => {
+test('buildLatestExplicitRescheduleDates recognizes valid rescheduleDate even when status is No Contactado and clamps to next business day', () => {
   const dates = buildLatestExplicitRescheduleDates([
     {
       clientCode: 'CL-ISSS',
@@ -314,7 +314,7 @@ test('buildLatestExplicitRescheduleDates recognizes valid rescheduleDate even wh
     },
   ], '2026-12');
 
-  assert.equal(dates.get('CL-ISSS'), '2026-12-11');
+  assert.equal(dates.get('CL-ISSS'), '2026-12-09');
 });
 
 test('restoreDailyAgendaSlotsFromSnapshot and mergeDailyReportRows replace unmanaged 365-day inactive fillers with lower-mora inactive fillers', () => {

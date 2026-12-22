@@ -1,5 +1,6 @@
 import type { MoraRange } from '../types';
 import { calculateMoraRange } from './moraLogic';
+import { clampRescheduleDateToNextBusinessDay } from '../../shared/rescheduleDates';
 
 export interface DailyAgendaCandidate {
   code: string;
@@ -207,9 +208,13 @@ export function buildLatestExplicitRescheduleDates(
 
   const rescheduleDates = new Map<string, string | null>();
   latestByClient.forEach((record, code) => {
-    const date = String(record.rescheduleDate || '').slice(0, 10);
+    const rawDate = String(record.rescheduleDate || '').slice(0, 10);
+    const recordDate = String(record.assignedDate || '').slice(0, 10)
+      || dateKeyInElSalvador(String(record.timestamp || ''));
+    const date = clampRescheduleDateToNextBusinessDay(rawDate, recordDate);
     rescheduleDates.set(code, (
       hasExplicitRescheduleDate(record)
+      && Boolean(date)
       && date.slice(0, 7) === monthKey
     ) ? date : null);
   });

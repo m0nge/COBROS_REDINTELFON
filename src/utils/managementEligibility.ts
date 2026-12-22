@@ -1,3 +1,5 @@
+import { clampRescheduleDateToNextBusinessDay } from '../../shared/rescheduleDates.js';
+
 export type GeneralPortfolioManagementRecord = {
   timestamp?: string | null;
   agreement?: string | null;
@@ -90,7 +92,17 @@ export function getGeneralPortfolioManagementBlockReason(
   }
 
   const values = latestManagement.dynamicValues || {};
-  const rescheduleDate = String(values.rescheduleDate || values.scheduledDate || '').slice(0, 10);
+  const rawRescheduleDate = String(values.rescheduleDate || values.scheduledDate || '').slice(0, 10);
+  const latestTime = recordTime(latestManagement);
+  const recordDateKey = latestTime > 0
+    ? new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/El_Salvador',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(latestTime))
+    : '';
+  const rescheduleDate = clampRescheduleDateToNextBusinessDay(rawRescheduleDate, recordDateKey);
   if (
     latestManagement.status === 'Reprogramado'
     && isDateKey(rescheduleDate)

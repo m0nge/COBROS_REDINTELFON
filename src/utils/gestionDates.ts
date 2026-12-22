@@ -1,4 +1,8 @@
 import { Client, GestionAuditRecord } from '../types';
+export {
+  clampRescheduleDateToNextBusinessDay,
+  getNextBusinessDayKey,
+} from '../../shared/rescheduleDates';
 
 export const REPORT_TIME_ZONE = 'America/El_Salvador';
 
