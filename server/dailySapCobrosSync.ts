@@ -8,7 +8,6 @@ import {
 } from './sapCobrosPortfolio.js';
 import { ApiAuthError, getSapPortfolioAssignmentRows, supabaseRestRequest } from './supabaseAuth.js';
 import { getElSalvadorDateKey } from './managementDates.js';
-import { resolveClientIdentity } from '../shared/clientIdentity.js';
 
 export type SapCobrosSyncStatus = {
   country: SapCountry;
@@ -42,14 +41,7 @@ function text(value: unknown): string | null {
 
 function toClientIdentityRow(raw: SapCobrosClient, country: SapCountry) {
   const code = getSapClientCode(raw);
-  const rawName = text(raw.Nombre || raw.nombre || raw.name || raw.Nombre_Cliente || raw.nombre_cliente);
-  const identity = resolveClientIdentity(
-    country,
-    code,
-    rawName,
-    raw.clasificacion,
-  );
-  const name = identity.name || rawName;
+  const name = text(raw.Nombre || raw.nombre || raw.name || raw.Nombre_Cliente || raw.nombre_cliente);
   if (!code || !name) return null;
   return {
     codigo: code,

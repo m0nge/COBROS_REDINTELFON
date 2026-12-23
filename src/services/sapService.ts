@@ -1,6 +1,5 @@
 import { Client, Country } from '../types';
 import { authenticatedApiFetch } from './authService';
-import { resolveClientIdentity } from '../../shared/clientIdentity';
 
 function numberOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
@@ -10,12 +9,6 @@ function numberOrNull(value: unknown): number | null {
 
 export function enrichClientWithMora(rawClient: any, _index: number, country: Country): Client {
   const code = String(rawClient?.code || rawClient?.Codigo || rawClient?.codigo || '');
-  const identity = resolveClientIdentity(
-    country,
-    code,
-    rawClient?.name || rawClient?.Nombre || rawClient?.nombre,
-    rawClient?.classification || rawClient?.clasificacion,
-  );
   const totalDebt = numberOrNull(rawClient?.totalDebt ?? rawClient?.total_debt);
   const debtVerified = totalDebt !== null;
   const daysArrears = numberOrNull(rawClient?.daysArrears ?? rawClient?.days_arrears);
@@ -30,8 +23,7 @@ export function enrichClientWithMora(rawClient: any, _index: number, country: Co
 
   return {
     code,
-    name: identity.name || code,
-    identityWarning: identity.warning,
+    name: String(rawClient?.name || rawClient?.Nombre || rawClient?.nombre || ''),
     address: String(rawClient?.address || rawClient?.direccion || ''),
     phone1: String(rawClient?.phone1 || ''),
     phone2: String(rawClient?.phone2 || ''),
