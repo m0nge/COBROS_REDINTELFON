@@ -4,6 +4,7 @@ import { Agent, Client, ClientManagementHistoryItem, Country, DynamicField, Gest
 import { authenticatedApiFetch } from '../services/authService';
 import { mergeAgentManagementHistory } from '../utils/agentManagementHistory';
 import { buildSharedAgentAuditRecords } from '../utils/sharedManagement';
+import { normalizeClientSearchText } from '../utils/clientSearch';
 import { REMOVED_FROM_AGENT_LISTS_REASONS, type GeneralPortfolioManagementBlockReason } from '../utils/managementEligibility';
 import {
   getAgendaEligibilityReadWarning,
@@ -96,6 +97,8 @@ import {
 } from 'lucide-react';
 
 type ManagementMetricTone = 'blue' | 'emerald' | 'amber' | 'violet' | 'cyan';
+
+const PORTFOLIO_PAGE_SIZE = 50;
 
 const auditDateFormatter = new Intl.DateTimeFormat('es-SV', {
   day: '2-digit',
@@ -578,7 +581,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       }
     };
     void loadMonthlyState();
-    const refreshInterval = window.setInterval(() => void loadMonthlyState(), 30_000);
+    const refreshInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadMonthlyState();
+    }, 30_000);
     window.addEventListener('focus', loadMonthlyState);
     window.addEventListener('red-cobranza:audit-sync-complete', loadMonthlyState);
     return () => {
@@ -2366,28 +2371,45 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const filteredOutsideAgendaCount = filteredDailySlots.filter((slot) => slot.outsideAgenda).length;
 
   const deferredSearchTerm = useDeferredValue(searchTerm);
-  const [portfolioVisibleCount, setPortfolioVisibleCount] = useState(100);
+  const [portfolioVisibleCount, setPortfolioVisibleCount] = useState(PORTFOLIO_PAGE_SIZE);
   useEffect(() => {
-    setPortfolioVisibleCount(100);
+    setPortfolioVisibleCount(PORTFOLIO_PAGE_SIZE);
   }, [deferredSearchTerm, selectedRangeFilter, stateFilter, priorityFilter, currentCountry, agent.id, activeTab]);
 
   const portfolioClients = authoritativeAgentClients;
-  const filterPortfolioClients = (source: Client[], activeSearch = deferredSearchTerm) => source.filter((c) => {
-    if (selectedRangeFilter !== 'TODOS' && (c.debtVerified === false || c.moraRange !== selectedRangeFilter)) return false;
-    if (stateFilter !== 'TODOS' && c.state !== stateFilter) return false;
-    if (priorityFilter !== 'TODOS' && c.priority !== priorityFilter) return false;
-    if (activeSearch.trim() !== '') {
-      const q = activeSearch.toLowerCase();
-      const matchName = c.name?.toLowerCase().includes(q);
-      const matchCode = c.code?.toLowerCase().includes(q);
-      const matchPhone = c.phone1?.toLowerCase().includes(q) || c.celular?.toLowerCase().includes(q);
-      if (!matchName && !matchCode && !matchPhone) return false;
-    }
-    return true;
-  });
+  const portfolioSearchIndex = useMemo(
+    () => new Map(portfolioClients.map((client) => [
+      client.code.trim().toUpperCase(),
+      [
+        normalizeClientSearchText(client.name),
+        normalizeClientSearchText(client.code),
+        normalizeClientSearchText(client.phone1),
+        normalizeClientSearchText(client.celular),
+      ],
+    ])),
+    [portfolioClients],
+  );
+  const filterPortfolioClients = (source: Client[], activeSearch = deferredSearchTerm) => {
+    const query = normalizeClientSearchText(activeSearch);
+    return source.filter((c) => {
+      if (selectedRangeFilter !== 'TODOS' && (c.debtVerified === false || c.moraRange !== selectedRangeFilter)) return false;
+      if (stateFilter !== 'TODOS' && c.state !== stateFilter) return false;
+      if (priorityFilter !== 'TODOS' && c.priority !== priorityFilter) return false;
+      if (query) {
+        const fields = portfolioSearchIndex.get(c.code.trim().toUpperCase()) || [
+          normalizeClientSearchText(c.name),
+          normalizeClientSearchText(c.code),
+          normalizeClientSearchText(c.phone1),
+          normalizeClientSearchText(c.celular),
+        ];
+        if (!fields.some((field) => field.includes(query))) return false;
+      }
+      return true;
+    });
+  };
   const filteredClients = useMemo(
     () => filterPortfolioClients(portfolioClients, deferredSearchTerm),
-    [portfolioClients, selectedRangeFilter, stateFilter, priorityFilter, deferredSearchTerm],
+    [portfolioClients, portfolioSearchIndex, selectedRangeFilter, stateFilter, priorityFilter, deferredSearchTerm],
   );
   const visibleFilteredClients = useMemo(
     () => filteredClients.slice(0, portfolioVisibleCount),
@@ -3728,10 +3750,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setPortfolioVisibleCount((count) => count + 100)}
+                    onClick={() => setPortfolioVisibleCount((count) => count + PORTFOLIO_PAGE_SIZE)}
                     className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
                   >
-                    Mostrar 100 más
+                    Mostrar {PORTFOLIO_PAGE_SIZE} más
                   </button>
                   <button
                     type="button"
