@@ -9,7 +9,6 @@ import {
   supabaseRestRequest,
 } from '../server/supabaseAuth.js';
 import { getSapClientCode, isActiveSapCobrosClient } from '../server/sapCobrosPortfolio.js';
-import { resolveClientIdentity } from '../shared/clientIdentity.js';
 import { selectInactiveFillerClients } from '../server/sapInactivePortfolio.js';
 import estadoCarteraMensualHandler from '../server/routes/estadoCarteraMensual.js';
 import pagoRealizadoHandler from '../server/routes/pagoRealizado.js';
@@ -35,17 +34,9 @@ function text(value: unknown): string | null {
 }
 
 function toClient(raw: RawClient, country: Country) {
-  const code = getSapClientCode(raw) || '';
-  const identity = resolveClientIdentity(
-    country,
-    code,
-    raw.Nombre || raw.nombre || raw.name || raw.Nombre_Cliente || raw.nombre_cliente,
-    raw.clasificacion,
-  );
   return {
-    code,
-    name: identity.name || code,
-    identityWarning: identity.warning,
+    code: getSapClientCode(raw) || '',
+    name: text(raw.Nombre || raw.nombre || raw.name || raw.Nombre_Cliente || raw.nombre_cliente) || '',
     address: text(raw.address || raw.direccion),
     phone1: text(raw.phone1),
     phone2: text(raw.phone2),

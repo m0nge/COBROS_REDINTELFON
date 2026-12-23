@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Agent, AuthUser, Client, DynamicField, RealClient360Data, SanInvoice } from '../types';
 import { supabase } from '../supabaseClient';
-import { resolveClientIdentity } from '../../shared/clientIdentity';
+import { getCurrentClient360 } from '../utils/client360';
 import { authenticatedApiFetch } from '../services/authService';
 import { DateInput } from './DateInput';
 import { fetchContactosCobros } from '../services/contactosCobrosService';
@@ -264,6 +264,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
 
   // Real 360 Data from SAN API
   const [san360, setSan360] = useState<RealClient360Data | null>(null);
+  const currentSan360 = getCurrentClient360(san360, client.code, client.country);
   const [isLoading360, setIsLoading360] = useState<boolean>(true);
   const [fetchError360, setFetchError360] = useState<string | null>(null);
   const [loadingSanSections, setLoadingSanSections] = useState<Set<string>>(() => new Set());
@@ -526,15 +527,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       || selectedPbxCall.matchesSelectedPhone !== true
       || pbxSearchIsStale
       || pbxCallsLoading);
-  const clientSanInfo = san360?.clientCode?.toUpperCase() === client.code.toUpperCase()
-    ? san360.clientInfo
-    : null;
-  const clientIdentity = resolveClientIdentity(
-    client.country,
-    client.code,
-    clientSanInfo?.CardName || client.name,
-    client.classification,
-  );
+  const clientSanInfo = currentSan360?.clientInfo || null;
   const autoContact = resolveContactAutofill(client, cobrosContacts, clientSanInfo, managementType);
   const { name: autoContactName, phone: autoContactPhone, email: autoContactEmail } = autoContact;
 
@@ -970,7 +963,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   }, [client.code, client.country]);
 
   const loadSanSection = useCallback(async (section: 'info' | 'anexos' | 'pagos' | 'equipos') => {
-    if (san360?.loadedSections?.includes(section) || loadingSanSections.has(section)) return;
+    if (currentSan360?.loadedSections?.includes(section) || loadingSanSections.has(section)) return;
     setLoadingSanSections((current) => new Set(current).add(section));
     setSanSectionErrors((current) => {
       const next = { ...current };
@@ -1020,7 +1013,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
         return next;
       });
     }
-  }, [client.code, client.country, client.name, client.classification, onUpdateClientData, san360?.loadedSections, loadingSanSections]);
+  }, [client.code, client.country, client.name, client.classification, onUpdateClientData, currentSan360?.loadedSections, loadingSanSections]);
 
   useEffect(() => {
     const section = sectionATab === 'cliente'
@@ -1028,9 +1021,9 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       : sectionATab === 'anexos' || sectionATab === 'pagos' || sectionATab === 'equipos'
         ? sectionATab
         : null;
-    if (!section || !san360 || san360.loadedSections?.includes(section) || sanSectionErrors[section] || loadingSanSections.has(section)) return;
+    if (!section || !currentSan360 || currentSan360.loadedSections?.includes(section) || sanSectionErrors[section] || loadingSanSections.has(section)) return;
     void loadSanSection(section);
-  }, [sectionATab, san360, loadingSanSections, sanSectionErrors, loadSanSection]);
+  }, [sectionATab, currentSan360, loadingSanSections, sanSectionErrors, loadSanSection]);
 
   const currentSelectedScript =
     scripts.find((s) => s.id === selectedScriptId) || scripts[0] || INITIAL_MESSAGE_SCRIPTS[0];
@@ -1039,12 +1032,12 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     if (!isCustomizingScript && currentSelectedScript) {
       const rendered = replaceScriptVariables(currentSelectedScript.templateText, {
         ...client,
-        contactPerson: client.contactPerson || san360?.clientInfo?.contactName,
-        totalDebt: client.totalDebt || san360?.summary?.pendientesMonto,
+        contactPerson: client.contactPerson || currentSan360?.clientInfo?.contactName,
+        totalDebt: client.totalDebt || currentSan360?.summary?.pendientesMonto,
       });
       setWhatsappMessage(rendered);
     }
-  }, [selectedScriptId, client.code, client.totalDebt, client.contactPerson, san360?.clientInfo?.contactName, san360?.summary?.pendientesMonto, currentSelectedScript, isCustomizingScript]);
+  }, [selectedScriptId, client.code, client.totalDebt, client.contactPerson, currentSan360?.clientInfo?.contactName, currentSan360?.summary?.pendientesMonto, currentSelectedScript, isCustomizingScript]);
 
   useEffect(() => {
     const initialPhone = client.celular || client.phone1 || client.telefono || '';
@@ -1967,17 +1960,17 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   };
 
   // Safe data accessors from real SAN response
-  const clientInfo = san360?.clientInfo;
-  const anexosData = san360?.anexosData;
-  const rawInvoices: SanInvoice[] = san360?.invoices || [];
+  const clientInfo = currentSan360?.clientInfo;
+  const anexosData = currentSan360?.anexosData;
+  const rawInvoices: SanInvoice[] = currentSan360?.invoices || [];
   const claims = reclamosSla;
-  const payments = san360?.payments || [];
-  const equipment = san360?.equipment || [];
-  const isSanSectionLoaded = (section: string) => san360?.loadedSections?.includes(section) === true;
+  const payments = currentSan360?.payments || [];
+  const equipment = currentSan360?.equipment || [];
+  const isSanSectionLoaded = (section: string) => currentSan360?.loadedSections?.includes(section) === true;
   const activeSanSectionIsReady = !['anexos', 'pagos', 'equipos'].includes(sectionATab)
     || isSanSectionLoaded(sectionATab);
   const invoiceDataVerified =
-    san360?.invoiceDataAvailable === true && san360?.invoiceBalancesComplete === true;
+    currentSan360?.invoiceDataAvailable === true && currentSan360?.invoiceBalancesComplete === true;
   const canRecordPaid = !hidePaymentOptions;
 
   const fallbackDebt = client.totalDebt || 0;
@@ -2004,23 +1997,23 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       .filter((invoice) => !isVoidedSanInvoice(invoice.estado))
       .reduce((total, invoice) => total + (parseFloat(invoice.valordoc) || 0), 0);
     const currentMonthPendingAmount = invoiceDataVerified
-      ? Number(san360?.summary?.mesPendientesMonto) || 0
+      ? Number(currentSan360?.summary?.mesPendientesMonto) || 0
       : currentMonthPendingInvoices.reduce((total, invoice) => total + (getSanInvoiceOutstanding(invoice) || 0), 0);
     const currentMonthPendingCount = invoiceDataVerified
-      ? Number(san360?.summary?.mesPendientesCount) || 0
+      ? Number(currentSan360?.summary?.mesPendientesCount) || 0
       : currentMonthPendingInvoices.length;
     const currentMonthIssuedAmount = invoiceDataVerified
-      ? Number(san360?.summary?.mesEmitidasMonto) || 0
+      ? Number(currentSan360?.summary?.mesEmitidasMonto) || 0
       : currentMonthInvoices.reduce((total, invoice) => total + (parseSanAmount(invoice.valordoc) || 0), 0);
     const currentMonthIssuedCount = invoiceDataVerified
-      ? Number(san360?.summary?.mesEmitidasCount) || 0
+      ? Number(currentSan360?.summary?.mesEmitidasCount) || 0
       : currentMonthInvoices.length;
     const currentMonthLabel = new Intl.DateTimeFormat('es-SV', {
       month: 'long',
       year: 'numeric',
       timeZone: 'America/El_Salvador',
     }).format(new Date());
-    const summary = san360?.summary || {
+    const summary = currentSan360?.summary || {
       totalEmitidasCount: rawInvoices.length,
       totalEmitidasMonto: rawTotalMonto,
       pagadasCount: rawPagadas.length,
@@ -2043,7 +2036,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       currentMonthLabel,
       summary,
     };
-  }, [rawInvoices, currentMonthKey, invoiceDataVerified, san360?.summary, claims.length, client.country]);
+  }, [rawInvoices, currentMonthKey, invoiceDataVerified, currentSan360?.summary, claims.length, client.country]);
   const {
     currentMonthPendingAmount,
     currentMonthPendingCount,
@@ -2119,7 +2112,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             </span>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-white tracking-tight truncate">
-                {clientIdentity.name || client.code}
+                {clientInfo?.CardName || client.name}
               </h2>
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <span>{client.country === 'SV' ? '🇸🇻 El Salvador' : '🇬🇹 Guatemala'}</span>
@@ -2128,11 +2121,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   {clientInfo?.CATEGORIA || client.classification || 'Cliente Corporativo'}
                 </span>
               </div>
-              {(client.identityWarning || clientIdentity.warning) && (
-                <p className="mt-1 text-[10px] text-amber-300" role="status">
-                  {client.identityWarning || clientIdentity.warning}
-                </p>
-              )}
             </div>
           </div>
 

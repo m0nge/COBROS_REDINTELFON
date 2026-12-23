@@ -48,7 +48,6 @@ export interface Agent {
 export interface Client {
   code: string;
   name: string;
-  identityWarning?: string | null;
   status?: string; // 'ACTIVO' | 'INACTIVO'
   estatus?: string; // 'ACTIVO' | 'INACTIVO'
   isInactive?: boolean;
