@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Agent, AuthUser, Client, DynamicField, RealClient360Data, SanInvoice } from '../types';
 import { supabase } from '../supabaseClient';
+import { resolveClientIdentity } from '../../shared/clientIdentity';
 import { authenticatedApiFetch } from '../services/authService';
 import { DateInput } from './DateInput';
 import { fetchContactosCobros } from '../services/contactosCobrosService';
@@ -528,6 +529,12 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const clientSanInfo = san360?.clientCode?.toUpperCase() === client.code.toUpperCase()
     ? san360.clientInfo
     : null;
+  const clientIdentity = resolveClientIdentity(
+    client.country,
+    client.code,
+    clientSanInfo?.CardName || client.name,
+    client.classification,
+  );
   const autoContact = resolveContactAutofill(client, cobrosContacts, clientSanInfo, managementType);
   const { name: autoContactName, phone: autoContactPhone, email: autoContactEmail } = autoContact;
 
@@ -2112,7 +2119,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
             </span>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-white tracking-tight truncate">
-                {clientInfo?.CardName || client.name}
+                {clientIdentity.name || client.code}
               </h2>
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <span>{client.country === 'SV' ? '🇸🇻 El Salvador' : '🇬🇹 Guatemala'}</span>
@@ -2121,6 +2128,11 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                   {clientInfo?.CATEGORIA || client.classification || 'Cliente Corporativo'}
                 </span>
               </div>
+              {(client.identityWarning || clientIdentity.warning) && (
+                <p className="mt-1 text-[10px] text-amber-300" role="status">
+                  {client.identityWarning || clientIdentity.warning}
+                </p>
+              )}
             </div>
           </div>
 

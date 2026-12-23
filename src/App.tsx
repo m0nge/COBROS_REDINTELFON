@@ -19,6 +19,7 @@ import {
 import { cleanHardRefreshUrl } from './utils/hardRefresh';
 import { authenticatedApiFetch, loginWithPassword, restoreAppUser, signOutAppUser } from './services/authService';
 import { supabase } from './supabaseClient';
+import { resolveClientIdentity } from '../shared/clientIdentity';
 
 const AgentDashboard = lazy(() => import('./components/AgentDashboard').then((module) => ({
   default: module.AgentDashboard,
@@ -851,14 +852,26 @@ export default function App() {
 
   // Live synchronization of real 360 data back into the main clients table
   const handleUpdateClientData = (clientCode: string, updates: Partial<Client>) => {
+    const existingClient = clients.find((client) =>
+      client.code === clientCode && client.country === currentCountry
+    );
+    const verifiedName = resolveClientIdentity(
+      currentCountry,
+      clientCode,
+      updates.name,
+      existingClient?.classification,
+    );
+    const safeUpdates = verifiedName.warning
+      ? { ...updates, name: verifiedName.name, identityWarning: verifiedName.warning }
+      : updates;
     setClients((prev) => {
       let hasChanges = false;
       const updated = prev.map((c) => {
         if (c.code !== clientCode || c.country !== currentCountry) return c;
-        for (const [k, v] of Object.entries(updates)) {
+        for (const [k, v] of Object.entries(safeUpdates)) {
           if ((c as any)[k] !== v) {
             hasChanges = true;
-            return { ...c, ...updates };
+            return { ...c, ...safeUpdates };
           }
         }
         return c;
@@ -869,13 +882,13 @@ export default function App() {
     setSelectedClientForGestion((prev) => {
       if (!prev || prev.code !== clientCode || prev.country !== currentCountry) return prev;
       let hasChanges = false;
-      for (const [k, v] of Object.entries(updates)) {
+      for (const [k, v] of Object.entries(safeUpdates)) {
         if ((prev as any)[k] !== v) {
           hasChanges = true;
           break;
         }
       }
-      return hasChanges ? { ...prev, ...updates } : prev;
+      return hasChanges ? { ...prev, ...safeUpdates } : prev;
     });
   };
 

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { resolveClientIdentity } from '../shared/clientIdentity.js';
 
 const COUNTRIES = ['SV', 'GT'] as const;
 type Country = (typeof COUNTRIES)[number];
@@ -104,7 +105,14 @@ function collectRows(rawRows: unknown[], country: Country) {
 
     const source = item as RawClient;
     const codigo = pickText(source, 'Codigo', 'codigo', 'code');
-    const nombre = pickText(source, 'Nombre', 'nombre', 'name');
+    const rawName = pickText(source, 'Nombre', 'nombre', 'name');
+    const identity = resolveClientIdentity(
+      country,
+      codigo || '',
+      rawName,
+      pickText(source, 'clasificacion'),
+    );
+    const nombre = identity.name || rawName;
     if (!codigo) stats.missingCode += 1;
     if (!nombre) stats.missingName += 1;
     if (!codigo || !nombre) continue;
