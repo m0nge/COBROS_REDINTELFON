@@ -196,6 +196,10 @@ export function mergeLedgerRows(
   const rows: DailyReportRow[] = assignedRows.map((assigned) => {
     const code = assigned.clientCode.trim().toUpperCase();
     const management = latestByCode.get(code);
+    if (assigned.managementType.trim().toLocaleLowerCase() === 'escalado') {
+      latestByCode.delete(code);
+      return { ...assigned, outsideAgenda: false };
+    }
     if (!management) {
       return {
         ...assigned,

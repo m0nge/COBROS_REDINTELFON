@@ -65,9 +65,11 @@ export function buildDailyAgendaReportRows(
       'Nombre Cliente': record?.clientName || slot.client.name,
       País: countryLabel,
       'En agenda': slot.outsideAgenda ? 'No · fuera de agenda' : 'Sí',
-      Estado: record ? 'Gestionado' : 'Pendiente',
+      Estado: record?.status === 'Escalado' ? 'Escalado' : record ? 'Gestionado' : 'Pendiente',
       Clasificación: !record
         ? 'Sin gestión'
+        : record.status === 'Escalado'
+          ? 'No válida · escalado'
         : isDailyManagementValid(record)
           ? 'Válida · promesa / pago'
           : 'No válida · reprogramación / no contacto',
@@ -131,7 +133,7 @@ export function createDailyAgendaPrintHtml(
             <strong>${escapeHtml(row['Código Cliente'])} · ${escapeHtml(row['Nombre Cliente'])}</strong>
             <small>${escapeHtml(row.Hora)} · ${escapeHtml(row.Ronda)}</small>
           </div>
-          <span class="state ${row.Estado === 'Gestionado' ? 'done' : 'pending'}">${escapeHtml(row.Estado)}</span>
+          <span class="state ${row.Estado === 'Escalado' ? 'escalated' : row.Estado === 'Gestionado' ? 'done' : 'pending'}">${escapeHtml(row.Estado)}</span>
         </header>
         ${fields ? `<div class="fields">${fields}</div>` : '<p class="empty">Sin detalle de gestión registrado.</p>'}
       </article>`;
@@ -165,6 +167,7 @@ export function createDailyAgendaPrintHtml(
     .client small { display: block; margin-top: 2px; color: #64748b; }
     .state { border-radius: 999px; padding: 3px 8px; font-weight: 700; white-space: nowrap; }
     .state.done { color: #047857; background: #d1fae5; }
+    .state.escalated { color: #be123c; background: #ffe4e6; }
     .state.pending { color: #1d4ed8; background: #dbeafe; }
     .fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 12px; margin: 10px 0 0 42px; }
     .field { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -188,7 +191,7 @@ export function createDailyAgendaPrintHtml(
     <div class="totals">
       <div class="total"><strong>${rows.length}</strong> asignadas</div>
       <div class="total valid"><strong>${validCount}</strong> válidas · promesas / pagos</div>
-      <div class="total invalid"><strong>${notValidCount}</strong> no válidas · reprogramaciones / no contacto</div>
+      <div class="total invalid"><strong>${notValidCount}</strong> no válidas · escalados / reprogramaciones / no contacto</div>
       <div class="total pending"><strong>${notManagedCount}</strong> sin gestión</div>
     </div>
     ${cards || '<p>No hay registros para esta fecha.</p>'}

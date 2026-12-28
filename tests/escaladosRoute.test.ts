@@ -66,7 +66,7 @@ test('an agent can escalate only after two management attempts', async () => {
   let env = withFetch('agente', { attempts: 1, openEscalation: false });
   let res = recorder();
   try {
-    await handler(request({ operacion: 'escalar' }), res);
+    await handler(request({ operacion: 'escalar', motivo: 'No localizado' }), res);
     assert.equal(res.statusCode, 409);
     assert.equal(res.body?.error, 'NOT_ENOUGH_ATTEMPTS');
     assert.equal(env.writes.length, 0);
@@ -80,6 +80,17 @@ test('an agent can escalate only after two management attempts', async () => {
     const insert = env.writes.find((write) => write.path.endsWith('/escalaciones_criticas'));
     assert.equal(insert?.body.agente_id, 'user-1');
     assert.equal(insert?.body.motivo, 'No paga');
+  } finally { env.restore(); }
+});
+
+test('an agent must provide a justification before escalating a regular client', async () => {
+  const env = withFetch('agente', { attempts: 2, openEscalation: false });
+  const res = recorder();
+  try {
+    await handler(request({ operacion: 'escalar', motivo: '' }), res);
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body?.error, 'JUSTIFICATION_REQUIRED');
+    assert.equal(env.writes.length, 0);
   } finally { env.restore(); }
 });
 

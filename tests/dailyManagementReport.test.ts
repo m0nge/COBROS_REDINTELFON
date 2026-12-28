@@ -128,6 +128,25 @@ test('ledger managements replace assigned snapshots and preserve out-of-agenda d
   });
 });
 
+test('the escalation stored in today’s assignment remains the final non-valid result', () => {
+  const assignedEscalation = {
+    ...snapshotRow('ESCALATED', 1, 25),
+    classification: 'invalid' as const,
+    managementType: 'Escalado',
+    comment: 'No fue posible localizar al cliente.',
+  };
+  const merged = mergeLedgerRows(
+    [assignedEscalation],
+    [{ ...rows[0], clientCode: 'ESCALATED', managementType: 'Promesa de Pago' }],
+  );
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].managementType, 'Escalado');
+  assert.equal(merged[0].classification, 'invalid');
+  assert.equal(merged[0].comment, 'No fue posible localizar al cliente.');
+  assert.equal(merged[0].outsideAgenda, false);
+});
+
 function snapshotRow(
   clientCode: string,
   turnNumber: number,
@@ -179,6 +198,38 @@ test('daily snapshot drops a reprogrammed client who is now current (0 days mora
   );
 
   assert.deepEqual(merged.map((row) => row.clientCode), ['MORA']);
+});
+
+test('daily snapshot keeps an escalated inactive client instead of filling its slot', () => {
+  const escalated = {
+    ...snapshotRow('ESCALATED', 1, 24, 'Cartera inactiva (menor mora)'),
+    classification: 'invalid' as const,
+    managementType: 'Escalado',
+    comment: 'No fue posible localizar al cliente.',
+  };
+  const merged = mergeDailyReportRows(
+    [snapshotRow('ESCALATED', 1, 24, 'Cartera inactiva (menor mora)')],
+    [
+      escalated,
+      snapshotRow('REPLACEMENT', 2, 18, 'Cartera inactiva (menor mora)'),
+    ],
+    1,
+  );
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].clientCode, 'ESCALATED');
+  assert.equal(merged[0].classification, 'invalid');
+  assert.equal(merged[0].managementType, 'Escalado');
+  assert.equal(merged[0].comment, 'No fue posible localizar al cliente.');
+  assert.deepEqual(getDailyReportMetrics(merged), {
+    assigned: 1,
+    managed: 1,
+    valid: 0,
+    invalid: 1,
+    unmanaged: 0,
+    outsideAgenda: 0,
+    compliance: 100,
+  });
 });
 
 test('daily snapshots keep the 40-client assignment separate from managed current clients', () => {
