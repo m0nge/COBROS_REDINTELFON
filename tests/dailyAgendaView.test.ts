@@ -201,6 +201,41 @@ test('out-of-agenda managements remain visible without counting toward the 40 as
   });
 });
 
+test('an escalated client stays assigned and counts as managed but not valid', () => {
+  const client = makeClient('ESCALATED');
+  const escalation = makeRecord('ESCALATED', '2026-11-04T14:00:00.000Z', {
+    status: 'Escalado',
+    agreement: 'Escalado',
+    contactSuccess: '',
+    observations: 'Requiere seguimiento administrativo.',
+    aiVerdict: 'Inválida',
+    dynamicValues: {
+      source: 'agent_escalation',
+      estado: 'Escalado',
+      escalationReason: 'Requiere seguimiento administrativo.',
+    },
+  });
+  const displayed = buildDailyAgendaDisplaySlots([makeSlot(client, 1)], [escalation], [client], 4);
+
+  assert.equal(displayed.length, 1);
+  assert.equal(displayed[0].client.code, 'ESCALATED');
+  assert.equal(displayed[0].management?.status, 'Escalado');
+  assert.deepEqual(getDailyAgendaDisplayCounts(displayed), {
+    managedCount: 1,
+    pendingCount: 0,
+  });
+  assert.deepEqual(getDailyAgendaManagementBreakdown(displayed), {
+    assigned: 1,
+    valid: 0,
+    notValid: 1,
+    notManaged: 0,
+  });
+  const reportRows = buildDailyAgendaReportRows(displayed, 'El Salvador');
+  assert.equal(reportRows[0].Estado, 'Escalado');
+  assert.equal(reportRows[0].Clasificación, 'No válida · escalado');
+  assert.equal(reportRows[0].Observaciones, 'Requiere seguimiento administrativo.');
+});
+
 test('keeps the assigned list and turn order when an unconfirmed save is absent from the ledger', () => {
   const clients = [makeClient('ORIGINAL-A'), makeClient('ORIGINAL-B'), makeClient('NEW-CANDIDATE')];
   const rows = clients.slice(0, 2).map((client, index) => ({
@@ -550,7 +585,7 @@ test('exports completed details and safely escapes print report content', () => 
   assert.match(html, /&lt;script&gt;alert\(&quot;x&quot;\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /private\/path/);
   assert.match(html, /válidas · promesas \/ pagos/);
-  assert.match(html, /no válidas · reprogramaciones \/ no contacto/);
+  assert.match(html, /no válidas · escalados \/ reprogramaciones \/ no contacto/);
 });
 
 test('breaks assigned calls into valid, non-valid, and not managed without overlap', () => {

@@ -113,6 +113,50 @@ const auditTimeFormatter = new Intl.DateTimeFormat('es-SV', {
   timeZone: 'America/El_Salvador',
 });
 
+function buildEscalationAuditRecord(
+  escalation: {
+    id: string;
+    createdAt: string;
+    clientCode: string;
+    clientName: string;
+    reason: string;
+    agentId: string;
+    agentName: string;
+  },
+  country: Country,
+): GestionAuditRecord {
+  const timestamp = escalation.createdAt || new Date().toISOString();
+  const scheduledForDate = getElSalvadorDateKey(new Date(timestamp));
+  return {
+    id: `agent-escalation-${escalation.id}`,
+    timestamp,
+    date: auditDateFormatter.format(new Date(timestamp)),
+    scheduledForDate,
+    time: auditTimeFormatter.format(new Date(timestamp)),
+    agentId: escalation.agentId,
+    agentName: escalation.agentName,
+    clientCode: escalation.clientCode,
+    clientName: escalation.clientName || escalation.clientCode,
+    country,
+    channel: 'Escalamiento',
+    contactSuccess: '',
+    agreement: 'Escalado',
+    observations: escalation.reason,
+    aiVerdict: 'Inválida',
+    callRoundLabel: 'Escalado al administrador',
+    dynamicValues: {
+      source: 'agent_escalation',
+      escalationId: escalation.id,
+      escalationReason: escalation.reason,
+      estado: 'Escalado',
+      scheduledForDate,
+      periodMonth: scheduledForDate.slice(0, 7),
+      callRoundLabel: 'Escalado al administrador',
+    },
+    status: 'Escalado',
+  };
+}
+
 const managementMetricToneClasses: Record<ManagementMetricTone, string> = {
   blue: 'border-blue-500/30 bg-blue-500/5 text-blue-300',
   emerald: 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300',
@@ -268,6 +312,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   }>({ agentId: '', dateKey: '', rows: [] });
   const [dailyAgendaSnapshotLoadedKey, setDailyAgendaSnapshotLoadedKey] = useState('');
   const [dailyAgendaSnapshotError, setDailyAgendaSnapshotError] = useState('');
+  const [escalationAuditRecords, setEscalationAuditRecords] = useState<GestionAuditRecord[]>([]);
   const [generalPortfolioManagementBlocks, setGeneralPortfolioManagementBlocks] = useState<Array<{
     clientCode: string;
     reason: Exclude<GeneralPortfolioManagementBlockReason, null>;
@@ -290,17 +335,43 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   const [blockedOwnerInactiveCodes, setBlockedOwnerInactiveCodes] = useState<Set<string>>(() => new Set());
   const [inactiveFillerNote, setInactiveFillerNote] = useState('');
   useEffect(() => {
-    if (readOnly) return;
+    if (readOnly) {
+      setEscalatedCodes(new Set());
+      setEscalationAuditRecords([]);
+      return;
+    }
     let active = true;
+    setEscalatedCodes(new Set());
+    setEscalationAuditRecords([]);
     void authenticatedApiFetch(`/api/cartera?action=escalados&pais=${encodeURIComponent(currentCountry)}`, { cache: 'no-store' })
       .then((response) => response.json())
       .then((payload) => {
         if (!active || !payload?.success || !Array.isArray(payload.escalations)) return;
-        setEscalatedCodes(new Set(
-          payload.escalations
-            .filter((row: { status?: string }) => row.status !== 'Cerrado')
-            .map((row: { clientCode?: string }) => String(row.clientCode || '').trim().toUpperCase()),
-        ));
+        const openEscalations = payload.escalations.filter((row: { status?: string }) => row.status !== 'Cerrado');
+        setEscalatedCodes(new Set(openEscalations
+          .map((row: { clientCode?: string }) => String(row.clientCode || '').trim().toUpperCase())
+          .filter(Boolean)));
+        const todayKey = getElSalvadorDateKey();
+        setEscalationAuditRecords(openEscalations.flatMap((row: Record<string, unknown>) => {
+          const reason = String(row.reason || '');
+          const createdAt = String(row.escalatedAt || '');
+          if (
+            !createdAt
+            || Number.isNaN(new Date(createdAt).getTime())
+            || reason.startsWith('Importación inicial:')
+            || reason.startsWith('Tipificación SAN:')
+          ) return [];
+          if (getElSalvadorDateKey(new Date(createdAt)) !== todayKey) return [];
+          return [buildEscalationAuditRecord({
+            id: String(row.id || ''),
+            createdAt,
+            clientCode: String(row.clientCode || ''),
+            clientName: String(row.clientName || ''),
+            reason,
+            agentId: String(row.escalatedById || ''),
+            agentName: String(row.escalatedByName || 'Gestor'),
+          }, currentCountry)];
+        }));
       })
       .catch(() => undefined);
     return () => {
@@ -760,8 +831,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     selectedMonthKey,
   ]);
   const agentAuditRecords = useMemo(
-    () => [...sharedAgentAuditRecords, ...serverManagedAuditRecords],
-    [sharedAgentAuditRecords, serverManagedAuditRecords],
+    () => [...new Map(
+      [...sharedAgentAuditRecords, ...serverManagedAuditRecords, ...escalationAuditRecords]
+        .map((record) => [record.id, record]),
+    ).values()],
+    [sharedAgentAuditRecords, serverManagedAuditRecords, escalationAuditRecords],
   );
   const generalManagementBlockReasonByCode = useMemo(() => {
     return new Map(generalPortfolioManagementBlocks.map((block) => [
@@ -1489,7 +1563,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         dateKey === inactiveFillerDateKey && inactiveFillerClients.length > 0
       )
         ? inactiveFillerClients
-          .filter((filler) => !escalatedCodes.has(String(filler.code || '').trim().toUpperCase()))
           .map((filler, index) => {
           const turnNumber = plannedSlots.length + index + 1;
           return {
@@ -1514,11 +1587,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
         && dailyAgendaSnapshot.dateKey === dateKey
         ? dailyAgendaSnapshot.rows
         : [];
-      const savedRows = dateKey >= todayKey && (blockedOwnerInactiveCodes.size > 0 || escalatedCodes.size > 0)
+      const savedRows = dateKey >= todayKey && blockedOwnerInactiveCodes.size > 0
         ? rawSavedRows.filter((row) => {
           const code = String(row.clientCode || '').trim().toUpperCase();
           const isInactiveRow = String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
-          if (isInactiveRow && escalatedCodes.has(code)) return false;
           const isUnmanagedInactive = row.classification === 'unmanaged' && isInactiveRow;
           return !(isUnmanagedInactive && blockedOwnerInactiveCodes.has(code));
         })
@@ -1575,7 +1647,6 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     inactiveFillerDateKey,
     inactiveFillerClients,
     blockedOwnerInactiveCodes,
-    escalatedCodes,
   ]);
 
   useEffect(() => {
@@ -1961,11 +2032,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     && dailyAgendaSnapshot.dateKey === selectedDayKey
     ? dailyAgendaSnapshot.rows
     : [];
-  const savedRowsForSelectedDay = selectedDayKey >= todayKey && (blockedOwnerInactiveCodes.size > 0 || escalatedCodes.size > 0)
+  const savedRowsForSelectedDay = selectedDayKey >= todayKey && blockedOwnerInactiveCodes.size > 0
     ? rawSavedRowsForSelectedDay.filter((row) => {
       const code = String(row.clientCode || '').trim().toUpperCase();
       const isInactiveRow = String(row.callRoundLabel || '').toLowerCase().includes('inactiva');
-      if (isInactiveRow && escalatedCodes.has(code)) return false;
       const isUnmanagedInactive = row.classification === 'unmanaged' && isInactiveRow;
       return !(isUnmanagedInactive && blockedOwnerInactiveCodes.has(code));
     })
@@ -2231,8 +2301,8 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
     const code = client.code.trim().toUpperCase();
     const inactive = isInactiveClient(client);
     const reason = escalationJustification.trim();
-    if (inactive && reason.length < 3) {
-      setEscalationModalError('Escribe una breve justificación antes de escalar este cliente inactivo.');
+    if (reason.length < 3) {
+      setEscalationModalError('Escribe una breve justificación antes de escalar este cliente.');
       return;
     }
     setEscalatingCode(code);
@@ -2256,9 +2326,21 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || !payload.success) throw new Error(payload.message || 'No se pudo escalar el cliente.');
       setEscalatedCodes((current) => new Set([...current, code]));
-      if (inactive) {
-        setInactiveFillerClients((current) => current.filter((item) => item.code.trim().toUpperCase() !== code));
-      }
+      const escalation = payload.escalation && typeof payload.escalation === 'object'
+        ? payload.escalation as Record<string, unknown>
+        : {};
+      setEscalationAuditRecords((current) => {
+        const event = buildEscalationAuditRecord({
+          id: String(escalation.id || `${code}-${Date.now()}`),
+          createdAt: String(escalation.created_at || new Date().toISOString()),
+          clientCode: code,
+          clientName: client.name,
+          reason,
+          agentId: agent.id,
+          agentName: agent.name,
+        }, currentCountry);
+        return current.some((record) => record.id === event.id) ? current : [...current, event];
+      });
       setEscalationTargetClient(null);
       setEscalationJustification('');
       const emailSent = payload.emailNotification?.sent === true;
@@ -2266,9 +2348,9 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
       setEscalationMessage(
         inactive
           ? emailSent && emailTo
-            ? `${code} fue escalado al administrador y se notificó por correo a ${emailTo}. Ya no aparecerá en tu lista.`
-            : `${code} fue escalado al administrador y retirado de tu lista.`
-          : `${code} fue escalado al administrador.`,
+            ? `${code} quedó en tu agenda de hoy como Escalado (no válido), pasó al administrador y se notificó por correo a ${emailTo}.`
+            : `${code} quedó en tu agenda de hoy como Escalado (no válido) y pasó al administrador.`
+          : `${code} quedó en tu agenda de hoy como Escalado (no válido) y pasó al administrador.`,
       );
     } catch (error) {
       setEscalationModalError(error instanceof Error ? error.message : 'No se pudo escalar el cliente.');
@@ -2354,8 +2436,10 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
   // Filtered daily slots for the selected day
   const filteredDailySlots = displayedDaySlots.filter((slot) => {
     const c = slot.client;
-    const isRegistered = Boolean(findSlotGestion(slot));
-    const rowState = isRegistered ? 'Gestionado' : 'Pendiente';
+    const management = findSlotGestion(slot);
+    const rowState = management?.status === 'Escalado'
+      ? 'Escalado'
+      : management ? 'Gestionado' : 'Pendiente';
     if (dailyStateFilter !== 'TODOS' && rowState !== dailyStateFilter) return false;
     if (dailySearchTerm.trim()) {
       const q = dailySearchTerm.toLowerCase();
@@ -3192,6 +3276,7 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                 <option value="TODOS" className="bg-slate-900">Estado (Todos)</option>
                 <option value="Pendiente" className="bg-slate-900">Pendiente</option>
                 <option value="Gestionado" className="bg-slate-900">Gestionado</option>
+                <option value="Escalado" className="bg-slate-900">Escalado</option>
               </select>
 
               <span className="text-xs text-slate-400 font-mono whitespace-nowrap">
@@ -3235,14 +3320,18 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                     const client = slot.client;
                     const dailyGestion = findSlotGestion(slot);
                     const isResolved = Boolean(dailyGestion);
-                    const displayedState = dailyGestion ? 'Gestionado' : 'Pendiente';
+                    const displayedState = dailyGestion?.status === 'Escalado'
+                      ? 'Escalado'
+                      : dailyGestion ? 'Gestionado' : 'Pendiente';
                     const isCritical = client.daysArrears >= 90;
 
                     return (
                       <tr
                         key={`${client.code}-day${selectedDayOfMonth}-${idx}`}
                         className={`hover:bg-slate-800/40 transition-colors group ${
-                          isResolved ? 'bg-emerald-950/10' : isCritical ? 'bg-red-950/15' : ''
+                          dailyGestion?.status === 'Escalado'
+                            ? 'bg-rose-950/20'
+                            : isResolved ? 'bg-emerald-950/10' : isCritical ? 'bg-red-950/15' : ''
                         }`}
                       >
                         {/* Turno y Hora */}
@@ -3356,9 +3445,11 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
                         <td className="py-3.5 px-3 text-center whitespace-nowrap">
                           <span
                             className={`inline-block px-2.5 py-0.5 rounded-md text-[11px] font-semibold ${
-                              isResolved
-                                ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
-                                : 'bg-blue-950/70 text-blue-300 border border-blue-800/60'
+                              dailyGestion?.status === 'Escalado'
+                                ? 'bg-rose-950/80 text-rose-200 border border-rose-800/70'
+                                : isResolved
+                                  ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
+                                  : 'bg-blue-950/70 text-blue-300 border border-blue-800/60'
                             }`}
                           >
                             {displayedState}
@@ -3780,20 +3871,20 @@ export const AgentDashboard: React.FC<AgentDashboardProps> = ({
               </h3>
               <p className="text-xs text-slate-400">
                 {isInactiveClient(escalationTargetClient)
-                  ? `Al escalarlo, saldrá de tu lista, pasará a la bandeja de tu administrador y se enviará notificación a ${currentCountry === 'GT' ? 'emendez@red.com.sv' : 'fespinal@red.com.sv'}.`
-                  : 'Se enviará este caso a la bandeja de clientes escalados del administrador.'}
+                  ? `Permanecerá en tu agenda de hoy como Escalado (gestión no válida), pasará a la bandeja del administrador y se enviará notificación a ${currentCountry === 'GT' ? 'emendez@red.com.sv' : 'fespinal@red.com.sv'}.`
+                  : 'Permanecerá en tu agenda de hoy como Escalado (gestión no válida) y pasará a la bandeja del administrador.'}
               </p>
             </div>
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-slate-200">
-                Breve justificación {isInactiveClient(escalationTargetClient) && <span className="text-red-400">*</span>}
+                Breve justificación <span className="text-red-400">*</span>
               </label>
               <textarea
                 rows={3}
                 autoFocus
                 value={escalationJustification}
                 onChange={(event) => setEscalationJustification(event.target.value)}
-                placeholder="Ej. Cliente inactivo con saldo pendiente que requiere seguimiento administrativo."
+                placeholder="Ej. Cliente no localizado; requiere seguimiento administrativo."
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-red-500 focus:outline-none resize-y"
               />
               {escalationModalError && (

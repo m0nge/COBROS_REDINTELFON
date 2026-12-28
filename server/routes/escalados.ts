@@ -149,12 +149,11 @@ async function escalate(context: any, country: Country, body: Record<string, unk
   const clientId = text(client.id);
 
   const existing = await loadOpenEscalation(clientId, context);
-  if (existing) return { escalation: existing, alreadyEscalated: true };
-
   const justification = text(body.motivo).slice(0, 1000);
-  if (isInactiveEscalation && justification.length < 3) {
+  if (existing) return { escalation: existing, alreadyEscalated: true };
+  if (justification.length < 3) {
     throw new ApiAuthError(
-      'Escribe una breve justificación para escalar este cliente inactivo.',
+      'Escribe una breve justificación para escalar este cliente.',
       400,
       'JUSTIFICATION_REQUIRED',
     );
