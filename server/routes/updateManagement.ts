@@ -16,7 +16,7 @@ import { normalizePbxTranscriptReviewForStorage } from '../pbxTranscript.js';
 import {
   getElSalvadorDateKey,
   getNextBusinessDayKey,
-  isNewDateWithinCurrentManagementMonth,
+  isValidNewPromiseDate,
 } from '../managementDates.js';
 import {
   buildMakeTelegestionPayload,
@@ -232,17 +232,16 @@ export default async function handler(req: any, res: any) {
     if (
       isPromiseAgreement
       && deadlineDate
-      && !isNewDateWithinCurrentManagementMonth(
-        scheduledForDate,
+      && !isValidNewPromiseDate(
         deadlineDate,
         todayKey,
         oldDeadlineDate,
       )
     ) {
       throw new ApiAuthError(
-        'La nueva promesa debe quedar dentro del mes actual y no puede tener una fecha vencida. La agenda mensual no se extiende al mes siguiente.',
+        'La fecha de la promesa debe ser hoy o una fecha futura válida.',
         422,
-        'PROMISE_OUTSIDE_MANAGEMENT_MONTH',
+        'INVALID_PROMISE_DATE',
       );
     }
     if (values.estado === 'Reprogramado') {

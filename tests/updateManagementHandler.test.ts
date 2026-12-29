@@ -143,7 +143,56 @@ test('updates the authorized existing management row through one atomic database
   }
 });
 
-test('rejects a promise in the next month without calling the update RPC', async () => {
+test('allows an existing promise to be moved into the next month', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSupabaseUrl = process.env.SUPABASE_URL;
+  const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const { fakeFetch, requests } = makeRequestFetch();
+  const [year, month] = getElSalvadorDateKey().split('-').map(Number);
+  const nextMonthPromiseDate = new Date(Date.UTC(year, month, 15)).toISOString().slice(0, 10);
+  globalThis.fetch = fakeFetch;
+  process.env.SUPABASE_URL = 'https://supabase.example.invalid';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'unit-test-only';
+  const response = responseRecorder();
+
+  try {
+    await updateManagementHandler({
+      method: 'POST',
+      headers: { authorization: 'Bearer unit-test-access-token' },
+      body: {
+        id: RECORD_ID,
+        pais: 'SV',
+        codigo_cliente: 'CL001',
+        tipo_gestion: 'WhatsApp',
+        contacto_exitoso: 'Sí',
+        acuerdo: 'Promesa de Pago',
+        fecha_limite_pago: nextMonthPromiseDate,
+        monto_comprometido: 125,
+        observaciones: 'Promesa para el siguiente mes.',
+        duracion_llamada_segundos: null,
+        valores_dinamicos: {
+          scheduledForDate: '2026-11-13',
+          periodMonth: '2026-11',
+          contactChannel: 'WhatsApp',
+          sanTipificationCode: '200',
+        },
+        validacion_exitosa: true,
+      },
+    }, response);
+
+    assert.equal(response.statusCode, 200, JSON.stringify(response.body));
+    const rpc = requests.find((request) => request.path === 'rpc/update_management_record');
+    assert.equal(rpc?.body?.p_fecha_limite_pago, nextMonthPromiseDate);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = originalSupabaseUrl;
+    if (originalServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceRoleKey;
+  }
+});
+
+test('still rejects a new promise date in the past', async () => {
   const originalFetch = globalThis.fetch;
   const originalSupabaseUrl = process.env.SUPABASE_URL;
   const originalServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -164,9 +213,9 @@ test('rejects a promise in the next month without calling the update RPC', async
         tipo_gestion: 'WhatsApp',
         contacto_exitoso: 'Sí',
         acuerdo: 'Promesa de Pago',
-        fecha_limite_pago: '2026-12-05',
+        fecha_limite_pago: '2026-11-20',
         monto_comprometido: 125,
-        observaciones: 'Promesa fuera del mes.',
+        observaciones: 'Fecha de promesa vencida.',
         duracion_llamada_segundos: null,
         valores_dinamicos: {
           scheduledForDate: '2026-11-13',
@@ -179,7 +228,7 @@ test('rejects a promise in the next month without calling the update RPC', async
     }, response);
 
     assert.equal(response.statusCode, 422);
-    assert.equal(response.body?.error, 'PROMISE_OUTSIDE_MANAGEMENT_MONTH');
+    assert.equal(response.body?.error, 'INVALID_PROMISE_DATE');
     assert.equal(requests.some((request) => request.path === 'rpc/update_management_record'), false);
   } finally {
     globalThis.fetch = originalFetch;

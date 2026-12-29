@@ -16,23 +16,24 @@ export function getElSalvadorDateKey(date = new Date()): string {
   return year && month && day ? `${year}-${month}-${day}` : '';
 }
 
-export function isNewDateWithinCurrentManagementMonth(
-  managementDate: string,
+export function isValidNewPromiseDate(
   targetDate: string,
   today: string,
   unchangedExistingDate = '',
 ): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) return false;
+  if (!isDateKey(targetDate)) return false;
   if (targetDate === unchangedExistingDate) return true;
-  return /^\d{4}-\d{2}-\d{2}$/.test(managementDate)
-    && /^\d{4}-\d{2}-\d{2}$/.test(today)
-    && managementDate.slice(0, 7) === today.slice(0, 7)
-    && targetDate.slice(0, 7) === managementDate.slice(0, 7)
-    && targetDate >= today;
+  return isDateKey(today) && targetDate >= today;
+}
+
+function isDateKey(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export function isValidFutureRescheduleDate(targetDate: string, today: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || targetDate < today) return false;
+  if (!isDateKey(targetDate) || !isDateKey(today) || targetDate < today) return false;
   const date = new Date(`${targetDate}T12:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === targetDate;
 }

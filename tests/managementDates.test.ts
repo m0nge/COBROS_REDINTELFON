@@ -1,36 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  isNewDateWithinCurrentManagementMonth,
+  isValidNewPromiseDate,
   isValidFutureRescheduleDate,
 } from '../server/managementDates.ts';
 
-test('new promise dates stay in the current management month', () => {
+test('new promise dates can be scheduled in any future month', () => {
   assert.equal(
-    isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-11-25', '2026-11-23'),
+    isValidNewPromiseDate('2026-11-25', '2026-11-23'),
     true,
   );
   assert.equal(
-    isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-12-01', '2026-11-23'),
+    isValidNewPromiseDate('2026-12-01', '2026-11-23'),
+    true,
+  );
+  assert.equal(
+    isValidNewPromiseDate('2027-01-01', '2026-12-31'),
+    true,
+  );
+  assert.equal(
+    isValidNewPromiseDate('2026-11-22', '2026-11-23'),
     false,
   );
   assert.equal(
-    isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-11-22', '2026-11-23'),
-    false,
-  );
-  assert.equal(
-    isNewDateWithinCurrentManagementMonth('2026-12-01', '2026-12-10', '2026-11-23'),
+    isValidNewPromiseDate('2026-11-31', '2026-11-23'),
     false,
   );
 });
 
 test('editing can preserve an existing historical promise date', () => {
   assert.equal(
-    isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-11-20', '2026-12-01', '2026-11-20'),
+    isValidNewPromiseDate('2026-11-20', '2026-12-01', '2026-11-20'),
     true,
   );
   assert.equal(
-    isNewDateWithinCurrentManagementMonth('2026-11-18', '2026-12-10', '2026-12-01', '2026-11-20'),
+    isValidNewPromiseDate('2026-11-30', '2026-12-01', '2026-11-20'),
+    false,
+  );
+  assert.equal(
+    isValidNewPromiseDate('2026-12-10', '2026-12-01', '2026-11-20'),
+    true,
+  );
+});
+
+test('new promise dates reject malformed today keys', () => {
+  assert.equal(
+    isValidNewPromiseDate('2026-12-10', 'not-a-date'),
     false,
   );
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import syncLocalAuditHandler from '../server/routes/syncLocalAudit.ts';
-import { getNextBusinessDayKey } from '../server/managementDates.ts';
+import { getElSalvadorDateKey, getNextBusinessDayKey } from '../server/managementDates.ts';
 import { clearSapCobrosPortfolioCache } from '../server/sapCobrosPortfolio.ts';
 
 async function runSync(
@@ -265,6 +265,28 @@ test('persists a live management using only columns in the documented schema', a
     requests.findIndex((request) => request.url.includes('/rest/v1/bitacora_gestiones'))
     < requests.findIndex((request) => request.url.includes('make.example.invalid')),
   );
+});
+
+test('saves a promise for next month while keeping the management in the current agenda', async () => {
+  const today = getElSalvadorDateKey();
+  const [year, month] = today.split('-').map(Number);
+  const nextMonthPromiseDate = new Date(Date.UTC(year, month, 15)).toISOString().slice(0, 10);
+  const { response, insertedRows, today: managementDate } = await runSync(
+    'live',
+    [],
+    200,
+    'agente',
+    true,
+    undefined,
+    today,
+    { deadlineDate: nextMonthPromiseDate },
+  );
+
+  assert.equal(response.statusCode, 200, JSON.stringify(response.body));
+  assert.equal(response.body?.importedCount, 1);
+  assert.equal(insertedRows.length, 1);
+  assert.equal(insertedRows[0].fecha_limite_pago, nextMonthPromiseDate);
+  assert.equal(insertedRows[0].valores_dinamicos.scheduledForDate, managementDate);
 });
 
 test('retries a transient database failure before the management is stored', async () => {
