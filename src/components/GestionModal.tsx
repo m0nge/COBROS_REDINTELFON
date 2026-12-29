@@ -52,6 +52,7 @@ import {
   getElSalvadorDateKey,
   getElSalvadorDateParts,
   getNextBusinessDayKey,
+  isValidFutureRescheduleDate,
   shiftDateKey,
 } from '../utils/gestionDates';
 import { resolveContactAutofill } from '../utils/contactAutofill';
@@ -459,12 +460,10 @@ export const GestionModal: React.FC<GestionModalProps> = ({
   const todayParts = getElSalvadorDateParts();
   const currentMonthStart = `${todayParts.year}-${String(todayParts.month).padStart(2, '0')}-01`;
   const currentMonthKey = currentMonthStart.slice(0, 7);
-  const currentMonthEnd = `${todayParts.year}-${String(todayParts.month).padStart(2, '0')}-${String(new Date(todayParts.year, todayParts.month, 0).getDate()).padStart(2, '0')}`;
-  const isPromiseDateValid = /^\d{4}-\d{2}-\d{2}$/.test(deadlineDate)
-    && (
-      (deadlineDate >= todayKey && deadlineDate <= currentMonthEnd)
-      || deadlineDate === String(existingRecord?.deadlineDate || '').slice(0, 10)
-    );
+  const isPromiseDateValid = Boolean(deadlineDate) && (
+    isValidFutureRescheduleDate(deadlineDate, todayKey)
+    || deadlineDate === String(existingRecord?.deadlineDate || '').slice(0, 10)
+  );
   const pbxRangeStart = shiftDateKey(todayKey, -6);
   const pbxRangeEnd = todayKey;
   const pbxDestinationDefault = [
@@ -1389,7 +1388,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
     if (!isUnifiedFlow && successfulContact === 'Sí' && !isPromiseAgreement && !isPaymentOutcome) reasons.push('Completa el formulario de promesa de pago.');
     if (isUnifiedFlow && isPromiseTipification) {
       if (phoneDigits.length < 8) reasons.push('El teléfono debe tener al menos 8 dígitos.');
-      if (!isPromiseDateValid) reasons.push('Selecciona una fecha de promesa dentro del mes actual, no vencida.');
+      if (!isPromiseDateValid) reasons.push('Selecciona una fecha de promesa válida, de hoy en adelante.');
       if (!Number.isFinite(amount) || amount <= 0) reasons.push('Ingresa un monto de promesa mayor a cero.');
     }
     if (!isUnifiedFlow && successfulContact === 'Sí' && isPromiseAgreement) {
@@ -1397,7 +1396,7 @@ export const GestionModal: React.FC<GestionModalProps> = ({
       if (usesEmailForContact && !emailIsValid) reasons.push('Ingresa un correo electrónico válido para el contacto.');
       if (!usesEmailForContact && phoneDigits.length < 8) reasons.push('El teléfono debe tener al menos 8 dígitos.');
       if (!deadlineDate) reasons.push('Selecciona la fecha de promesa.');
-      else if (!isPromiseDateValid) reasons.push('La fecha de promesa debe quedar dentro del mes actual y no puede estar vencida.');
+      else if (!isPromiseDateValid) reasons.push('La fecha de promesa debe ser hoy o una fecha futura válida.');
       if (!Number.isFinite(amount) || amount <= 0) reasons.push('Ingresa un monto válido mayor a cero.');
     }
     if ((isUnifiedFlow && isRescheduleTipification) || (!isUnifiedFlow && successfulContact === 'No')) {
@@ -3838,7 +3837,6 @@ export const GestionModal: React.FC<GestionModalProps> = ({
                             <DateInput
                               value={deadlineDate}
                               min={todayKey}
-                              max={currentMonthEnd}
                               onChange={setDeadlineDate}
                               ariaLabel="Fecha de promesa"
                               className="min-w-0 flex-1 px-3 py-2 text-xs rounded-xl glass-input font-mono"

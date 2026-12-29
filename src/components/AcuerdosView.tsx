@@ -80,8 +80,6 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
   const [inspectedAgreement, setInspectedAgreement] = useState<PaymentAgreement | null>(null);
 
   const todayKey = getElSalvadorDateKey();
-  const todayParts = getElSalvadorDateParts();
-  const endOfCurrentMonth = `${todayParts.year}-${String(todayParts.month).padStart(2, '0')}-${String(new Date(todayParts.year, todayParts.month, 0).getDate()).padStart(2, '0')}`;
 
   useEffect(() => {
     let isCurrentCountry = true;
@@ -870,7 +868,6 @@ export const AcuerdosView: React.FC<AcuerdosViewProps> = ({
                               <DateInput
                                 value={followUpDates[agr.id] || ''}
                                 min={todayKey}
-                                max={endOfCurrentMonth}
                                 onChange={(value) => setFollowUpDates((previous) => ({
                                   ...previous,
                                   [agr.id]: value,
